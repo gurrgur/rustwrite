@@ -1,0 +1,19 @@
+[package]
+name = "rustwrite"
+version = "0.1.0"
+edition = "2021"
+description = "A from-scratch Rust implementation of the DirectWrite API used by libdwritecore"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "dwritecore"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ttf-parser = "0.25"
+fontconfig = "0.10"
+libc = "0.2"
+
+[profile.release]
+lto = true
+codegen-units = 1
