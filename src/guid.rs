@@ -56,6 +56,7 @@ pub const IID_IDWRITE_FONT_COLLECTION: Guid =
     Guid::from_u128(0xa84cee02_3eea_4eee_a827_87c1a02a0fcd);
 pub const IID_IDWRITE_FONT_FAMILY: Guid = Guid::from_u128(0xda20d8ef_812a_4c43_9802_62ec4abd7add);
 pub const IID_IDWRITE_FONT: Guid = Guid::from_u128(0xacd16696_8c5f_4d1d_877e_fe3f1d38f833);
+pub const IID_IDWRITE_FONT_LIST: Guid = Guid::from_u128(0x1a0d8438_1d97_4ec1_aef9_a2fb86ed6acb);
 pub const IID_IDWRITE_LOCALIZED_STRINGS: Guid = Guid::from_u128(0x08256209_099a_4b34_b86d_c22b110e7771);
 pub const IID_IDWRITE_TEXT_FORMAT: Guid =
     Guid::from_u128(0x9c906818_31d7_4fd3_a151_7c5e225db55a);

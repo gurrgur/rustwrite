@@ -111,11 +111,11 @@ unsafe extern "system" fn factory_release(this: *mut c_void) -> u32 {
 
 unsafe extern "system" fn factory_get_system_collection(
     _this: *mut c_void,
+    out: *mut *mut c_void,
     _check_for_updates: i32,
-    _out: *mut *mut c_void,
-    _exists: *mut i32,
 ) -> HRESULT {
-    E_NOTIMPL
+    set_out(out, crate::collection::create_collection());
+    S_OK
 }
 
 unsafe extern "system" fn factory_create_font_file(

@@ -6,6 +6,7 @@
 //! feature-staging no-ops. Everything else is reached through COM vtables.
 
 mod analysis;
+mod collection;
 mod com;
 mod face;
 mod factory;
@@ -14,6 +15,7 @@ mod fontfile;
 mod guid;
 mod params;
 mod raster;
+mod strings;
 
 use com::*;
 use guid::*;
