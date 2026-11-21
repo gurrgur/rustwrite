@@ -44,7 +44,7 @@ fn factory_vt() -> &'static [usize] {
             s[23] = factory_create_analysis as usize;
             s[24] = stub as usize; // GetEudcFontCollection
             s[25] = factory_create_custom_params1 as usize;
-            s[26] = stub as usize; // GetSystemFontFallback
+            s[26] = factory_get_fallback as usize;
             s[27] = stub as usize; // CreateFontFallbackBuilder
             s[28] = stub as usize; // TranslateColorGlyphRun
             s[29] = factory_create_custom_params2 as usize;
@@ -409,6 +409,14 @@ unsafe extern "system" fn factory_create_analysis2(
         return E_INVALIDARG;
     }
     set_out(out, a);
+    S_OK
+}
+
+unsafe extern "system" fn factory_get_fallback(
+    _this: *mut c_void,
+    out: *mut *mut c_void,
+) -> HRESULT {
+    set_out(out, crate::fallback::create());
     S_OK
 }
 

@@ -10,6 +10,7 @@ mod collection;
 mod com;
 mod face;
 mod factory;
+mod fallback;
 mod font;
 mod fontfile;
 mod guid;

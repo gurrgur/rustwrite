@@ -604,11 +604,14 @@ pub struct Font {
     pub entry: FontEntry,
 }
 
-fn create_font(collection: *mut c_void, entry: FontEntry) -> *mut c_void {
-    unsafe {
-        let vt = *collection.cast::<*const usize>();
-        let add: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*vt.add(1));
-        add(collection);
+pub(crate) fn create_font(collection: *mut c_void, entry: FontEntry) -> *mut c_void {
+    if !collection.is_null() {
+        unsafe {
+            let vt = *collection.cast::<*const usize>();
+            let add: unsafe extern "system" fn(*mut c_void) -> u32 =
+                std::mem::transmute(*vt.add(1));
+            add(collection);
+        }
     }
     Box::into_raw(Box::new(Font {
         header: Header::new(font_vt()),
@@ -620,6 +623,9 @@ fn create_font(collection: *mut c_void, entry: FontEntry) -> *mut c_void {
 
 impl Drop for Font {
     fn drop(&mut self) {
+        if self.collection.is_null() {
+            return;
+        }
         unsafe {
             let vt = *self.collection.cast::<*const usize>();
             let release: unsafe extern "system" fn(*mut c_void) -> u32 =
