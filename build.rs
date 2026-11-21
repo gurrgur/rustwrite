@@ -1,5 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-changed=src/ftshim.c");
+    println!("cargo:rustc-check-cfg=cfg(rw_freetype)");
     match pkg_config::probe_library("freetype2") {
         Ok(lib) => {
             let mut build = cc::Build::new();

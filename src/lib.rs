@@ -21,6 +21,7 @@ mod text;
 
 use com::*;
 use guid::*;
+pub use guid::Guid as PublicGuid;
 use std::ffi::c_void;
 
 static SHARED_FACTORY: std::sync::OnceLock<usize> = std::sync::OnceLock::new();

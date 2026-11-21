@@ -5,7 +5,7 @@ use crate::face::{create_face, DWriteFontMetrics, FontFace};
 use crate::font::{FontData, Metrics};
 use crate::fontfile::create_file_path;
 use crate::guid::*;
-use crate::strings::{one, LocalizedStrings};
+use crate::strings::one;
 use fontconfig::{list_fonts, Fontconfig, ObjectSet, Pattern};
 use std::collections::HashMap;
 use std::ffi::{c_void, CStr};

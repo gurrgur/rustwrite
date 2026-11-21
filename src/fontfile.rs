@@ -44,14 +44,14 @@ pub fn stream_vt() -> &'static [usize] {
 
 pub fn loader_vt() -> &'static [usize] {
     LOADER_VT.get_or_init(|| {
-        vtable::<6>(|s| {
+        vtable::<7>(|s| {
             s[0] = loader_qi as usize;
             s[1] = loader_add_ref as usize;
             s[2] = loader_release as usize;
             s[3] = loader_create_stream as usize;
-            for slot in s.iter_mut().skip(4) {
-                *slot = stub as usize;
-            }
+            s[4] = loader_path_length as usize;
+            s[5] = loader_path as usize;
+            s[6] = loader_last_write as usize;
         })
     })
 }
@@ -372,6 +372,7 @@ unsafe extern "system" fn loader_qi(
     let loader = &*loader_ptr(this);
     let ok = iid_is(iid, &IID_IUNKNOWN)
         || iid_is(iid, &IID_IDWRITE_FONT_FILE_LOADER)
+        || (!loader.inner.memory && iid_is(iid, &IID_IDWRITE_LOCAL_FONT_FILE_LOADER))
         || (loader.inner.memory && iid_is(iid, &IID_IDWRITE_INMEMORY_FONT_FILE_LOADER));
     if ok {
         add_ref(as_header(loader_ptr(this)));
@@ -422,6 +423,54 @@ unsafe extern "system" fn loader_create_stream(
         }
         None => E_FAIL,
     }
+}
+
+unsafe extern "system" fn loader_path_length(
+    _this: *mut c_void,
+    key: *const c_void,
+    key_size: u32,
+    length: *mut u32,
+) -> HRESULT {
+    if key.is_null() || length.is_null() {
+        return E_INVALIDARG;
+    }
+    let bytes = core::slice::from_raw_parts(key.cast::<u8>(), key_size as usize);
+    let path = String::from_utf8_lossy(bytes);
+    *length = path.encode_utf16().count() as u32;
+    S_OK
+}
+
+unsafe extern "system" fn loader_path(
+    _this: *mut c_void,
+    key: *const c_void,
+    key_size: u32,
+    path: *mut u16,
+    size: u32,
+) -> HRESULT {
+    if key.is_null() || path.is_null() {
+        return E_INVALIDARG;
+    }
+    let bytes = core::slice::from_raw_parts(key.cast::<u8>(), key_size as usize);
+    let path_str = String::from_utf8_lossy(bytes);
+    let mut units: Vec<u16> = path_str.encode_utf16().collect();
+    if units.len() as u32 + 1 > size {
+        return E_INVALIDARG;
+    }
+    units.push(0);
+    core::ptr::copy_nonoverlapping(units.as_ptr(), path, units.len());
+    S_OK
+}
+
+unsafe extern "system" fn loader_last_write(
+    _this: *mut c_void,
+    _key: *const c_void,
+    _key_size: u32,
+    time: *mut u64,
+) -> HRESULT {
+    if !time.is_null() {
+        *time = 0;
+    }
+    S_OK
 }
 
 unsafe extern "system" fn memory_loader_create_reference(

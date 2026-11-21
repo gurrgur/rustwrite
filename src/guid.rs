@@ -38,6 +38,8 @@ pub const IID_IDWRITE_FACTORY4: Guid = Guid::from_u128(0x4b0b5bd3_0797_4549_8ac5
 pub const IID_IDWRITE_FACTORY5: Guid = Guid::from_u128(0x958db99a_be2a_4f09_af7d_65189803d1d3);
 pub const IID_IDWRITE_FONT_FILE: Guid = Guid::from_u128(0x739d886a_cef5_47dc_8769_1a8b41bebbb0);
 pub const IID_IDWRITE_FONT_FILE_LOADER: Guid = Guid::from_u128(0x727cad4e_d6af_4c9e_8a08_d695b11caa49);
+pub const IID_IDWRITE_LOCAL_FONT_FILE_LOADER: Guid =
+    Guid::from_u128(0xb2d9f3ec_c9fe_4a11_a2ec_d86208f7c0a2);
 pub const IID_IDWRITE_FONT_FILE_STREAM: Guid = Guid::from_u128(0x6d4865fe_0ab8_4d91_8f62_5dd6be34a3e0);
 pub const IID_IDWRITE_INMEMORY_FONT_FILE_LOADER: Guid = Guid::from_u128(0xdc102f47_a12d_4b1c_822d_9e117e33043f);
 pub const IID_IDWRITE_FONT_FACE: Guid = Guid::from_u128(0x5f49804d_7024_4d43_bfa9_d25984f53849);
