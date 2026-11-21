@@ -33,10 +33,10 @@ fn factory_vt() -> &'static [usize] {
             s[12] = factory_create_custom_params as usize;
             s[13] = factory_register_loader as usize;
             s[14] = factory_unregister_loader as usize;
-            s[15] = stub as usize; // CreateTextFormat
+            s[15] = factory_create_text_format as usize;
             s[16] = stub as usize; // CreateTypography
             s[17] = stub as usize; // GetGdiInterop
-            s[18] = stub as usize; // CreateTextLayout
+            s[18] = factory_create_text_layout as usize;
             s[19] = stub as usize; // CreateGdiCompatibleTextLayout
             s[20] = stub as usize; // CreateEllipsisTrimmingSign
             s[21] = stub as usize; // CreateTextAnalyzer
@@ -409,6 +409,70 @@ unsafe extern "system" fn factory_create_analysis2(
         return E_INVALIDARG;
     }
     set_out(out, a);
+    S_OK
+}
+
+unsafe extern "system" fn factory_create_text_format(
+    _this: *mut c_void,
+    family: *const u16,
+    collection: *mut c_void,
+    weight: i32,
+    style: i32,
+    stretch: i32,
+    size: f32,
+    locale: *const u16,
+    out: *mut *mut c_void,
+) -> HRESULT {
+    let family = wide_str(family).unwrap_or_default();
+    let locale = wide_str(locale).unwrap_or_else(|| "en-us".into());
+    if family.is_empty() || size <= 0.0 {
+        return E_INVALIDARG;
+    }
+    let collection = if collection.is_null() {
+        crate::collection::create_collection()
+    } else {
+        let vt = *collection.cast::<*const usize>();
+        let add: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*vt.add(1));
+        add(collection);
+        collection
+    };
+    let format = crate::text::create_format(
+        &family,
+        collection,
+        weight,
+        style,
+        stretch,
+        size,
+        &locale,
+    );
+    // create_format took its own reference.
+    unsafe {
+        let vt = *collection.cast::<*const usize>();
+        let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+            std::mem::transmute(*vt.add(2));
+        release(collection);
+    }
+    set_out(out, format);
+    S_OK
+}
+
+unsafe extern "system" fn factory_create_text_layout(
+    _this: *mut c_void,
+    text: *const u16,
+    length: u32,
+    format: *mut c_void,
+    max_width: f32,
+    max_height: f32,
+    out: *mut *mut c_void,
+) -> HRESULT {
+    if text.is_null() || format.is_null() {
+        return E_INVALIDARG;
+    }
+    let text = core::slice::from_raw_parts(text, length as usize);
+    let base = format.cast::<crate::text::TextBase>();
+    let state = (*base).state.clone();
+    let layout = crate::text::create_layout(text, state, max_width, max_height);
+    set_out(out, layout);
     S_OK
 }
 

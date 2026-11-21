@@ -17,6 +17,7 @@ mod guid;
 mod params;
 mod raster;
 mod strings;
+mod text;
 
 use com::*;
 use guid::*;

@@ -443,6 +443,45 @@ unsafe extern "system" fn family_matching(
     S_OK
 }
 
+pub(crate) fn lookup_font(
+    family: &str,
+    weight: i32,
+    stretch: i32,
+    style: i32,
+    ch: Option<char>,
+) -> Option<FontEntry> {
+    let data = system_data();
+    let mut family = family;
+    if let Some(&i) = data.by_name.get(&family.to_ascii_lowercase()) {
+        let fonts = &data.families[i].fonts;
+        if let Some(e) = fonts
+            .iter()
+            .filter(|e| ch.map(|c| e.has_character(c)).unwrap_or(true))
+            .min_by_key(|e| distance(e, weight, stretch, style))
+        {
+            return Some(e.clone());
+        }
+    }
+    if let Some(ch) = ch {
+        for family in &data.families {
+            if let Some(e) = family.fonts.iter().find(|e| e.has_character(ch)) {
+                return Some(e.clone());
+            }
+        }
+    }
+    let _ = &mut family;
+    None
+}
+
+pub(crate) fn face_for_entry(entry: &FontEntry) -> *mut c_void {
+    let Some(data) = entry.data() else {
+        return std::ptr::null_mut();
+    };
+    let path = entry.path.to_string_lossy().to_string();
+    let file = create_file_path(&path, None);
+    create_face(data, vec![file])
+}
+
 fn distance(e: &FontEntry, weight: i32, stretch: i32, style: i32) -> i32 {
     (e.weight - weight).abs()
         + (e.stretch - stretch).abs() * 100
