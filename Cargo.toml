@@ -14,6 +14,10 @@ ttf-parser = "0.25"
 fontconfig = "0.10"
 libc = "0.2"
 
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"
+
 [profile.release]
 lto = true
 codegen-units = 1

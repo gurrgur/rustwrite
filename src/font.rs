@@ -241,7 +241,7 @@ impl<'a> OutlineSink<'a> {
         }
     }
 
-    fn finish_contour(&mut self) {
+    pub(crate) fn finish_contour(&mut self) {
         if self.current.len() >= 3 {
             let mut c = std::mem::take(&mut self.current);
             // A degenerate closing point is harmless but costs an edge.
@@ -366,6 +366,130 @@ pub fn glyph_outline(
     Outline { contours }
 }
 
+
+#[cfg(rw_freetype)]
+mod ft {
+    use super::*;
+    use std::ffi::c_void;
+
+    pub type MoveFn = unsafe extern "C" fn(*mut c_void, f32, f32);
+    pub type QuadFn = unsafe extern "C" fn(*mut c_void, f32, f32, f32, f32);
+    pub type CubicFn = unsafe extern "C" fn(*mut c_void, f32, f32, f32, f32, f32, f32);
+
+    #[repr(C)]
+    pub struct Sink {
+        pub ctx: *mut c_void,
+        pub move_to: MoveFn,
+        pub line_to: MoveFn,
+        pub quad_to: QuadFn,
+        pub cubic_to: CubicFn,
+    }
+
+    extern "C" {
+        pub fn rw_ft_outline(
+            data: *const u8,
+            length: std::os::raw::c_ulong,
+            face_index: u32,
+            ppem: f32,
+            glyph: u32,
+            target: i32,
+            sink: *mut Sink,
+        ) -> i32;
+    }
+}
+
+#[cfg(rw_freetype)]
+unsafe extern "C" fn ft_move(ctx: *mut std::ffi::c_void, x: f32, y: f32) {
+    use ttf_parser::OutlineBuilder;
+    (*(ctx as *mut OutlineSink<'_>)).move_to(x, y);
+}
+
+#[cfg(rw_freetype)]
+unsafe extern "C" fn ft_line(ctx: *mut std::ffi::c_void, x: f32, y: f32) {
+    use ttf_parser::OutlineBuilder;
+    (*(ctx as *mut OutlineSink<'_>)).line_to(x, y);
+}
+
+#[cfg(rw_freetype)]
+unsafe extern "C" fn ft_quad(ctx: *mut std::ffi::c_void, x1: f32, y1: f32, x: f32, y: f32) {
+    use ttf_parser::OutlineBuilder;
+    (*(ctx as *mut OutlineSink<'_>)).quad_to(x1, y1, x, y);
+}
+
+#[cfg(rw_freetype)]
+unsafe extern "C" fn ft_cubic(
+    ctx: *mut std::ffi::c_void,
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    x: f32,
+    y: f32,
+) {
+    use ttf_parser::OutlineBuilder;
+    (*(ctx as *mut OutlineSink<'_>)).curve_to(x1, y1, x2, y2, x, y);
+}
+
+/// An outline grid-fitted by the font's own TrueType instructions, then
+/// translated to the device origin. Falls back to the unhinted outline when
+/// the optional hinting backend is unavailable.
+pub fn glyph_outline_hinted(
+    data: &FontData,
+    glyph: u16,
+    scale: f32,
+    origin_x: f32,
+    origin_y: f32,
+) -> Outline {
+    #[cfg(rw_freetype)]
+    {
+        let Some(face) = data.face() else {
+            return Outline::default();
+        };
+        let ppem = scale * face.units_per_em().max(1) as f32;
+        let mut contours = Vec::new();
+        let bold = if data.simulations & DWRITE_FONT_SIMULATIONS_BOLD != 0 {
+            ppem / 24.0
+        } else {
+            0.0
+        };
+        let mut sink = OutlineSink {
+            // FreeType already returns device-space pixels here.
+            scale: 1.0,
+            origin_x,
+            origin_y,
+            bold,
+            contours: &mut contours,
+            current: Vec::new(),
+            start: Point { x: 0.0, y: 0.0 },
+            closed: false,
+        };
+        let mut ftsink = ft::Sink {
+            ctx: (&mut sink) as *mut OutlineSink<'_> as *mut std::ffi::c_void,
+            move_to: ft_move,
+            line_to: ft_line,
+            quad_to: ft_quad,
+            cubic_to: ft_cubic,
+        };
+        let rc = unsafe {
+            ft::rw_ft_outline(
+                data.bytes.as_ptr(),
+                data.bytes.len() as std::os::raw::c_ulong,
+                data.index,
+                ppem,
+                glyph as u32,
+                0,
+                &mut ftsink,
+            )
+        };
+        if rc == 0 {
+            sink.finish_contour();
+            return Outline { contours };
+        }
+        let _ = face;
+    }
+    glyph_outline(data, glyph, scale, origin_x, origin_y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,6 +508,8 @@ mod tests {
         let g = data.glyph_index('H');
         let outline = glyph_outline(&data, g, 16.0 / 2048.0, 0.0, 0.0);
         assert!(!outline.is_empty());
+        let hinted = glyph_outline_hinted(&data, g, 16.0 / 2048.0, 0.0, 0.0);
+        assert!(!hinted.is_empty());
         let mask = crate::raster::rasterize(&outline, false, false);
         assert_eq!((mask.left, mask.top, mask.width, mask.height), (1, -12, 9, 12));
         assert!(mask.data.iter().any(|&v| v > 0));

@@ -2,7 +2,7 @@
 
 use crate::com::*;
 use crate::face::{face_from_ptr, DWriteMatrix, DWRITE_RENDERING_MODE_ALIASED};
-use crate::font::{glyph_outline, Point};
+use crate::font::{glyph_outline_hinted, Point};
 use crate::guid::*;
 use crate::raster::{rasterize, Mask};
 use std::ffi::c_void;
@@ -168,7 +168,7 @@ impl GlyphRunAnalysis {
         let mut pen = 0.0f32;
         for i in 0..self.glyphs.len() {
             let (ox, oy) = self.glyph_offsets[i];
-            let outline = glyph_outline(
+            let outline = glyph_outline_hinted(
                 &face.data,
                 self.glyphs[i],
                 scale,

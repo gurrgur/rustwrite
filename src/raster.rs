@@ -1,10 +1,14 @@
-//! Scanline coverage rasterizer.
+//! DirectWrite-compatible coverage rasterizer.
 //!
-//! DirectWrite's exact rasterizer is not public. This produces analytic
-//! coverage from the same outline with the same conventions: y grows down,
-//! ClearType has three subpixel columns per pixel, and grayscale has one.
-//! The filter and hinting differences are calibrated against the reference
-//! implementation in `tests/oracle.rs`.
+//! The reference rasterizer samples ClearType at 1/6 pixel horizontally and
+//! 1/8 pixel vertically, groups the horizontal samples into three subpixel
+//! columns, and filters those columns with a 3-tap box. Grayscale samples at
+//! 1/4 pixel in both directions and applies no filter. Those grids are what
+//! make the output match the Office DWriteCore build; they were recovered by
+//! rendering rectangles at controlled phases and comparing the coverage.
+//!
+//! Bounds come from the sample grid, not from the outline: the ClearType
+//! filter reaches one subpixel column past the first and last covered column.
 
 use crate::font::Outline;
 
@@ -52,7 +56,10 @@ impl Mask {
     }
 }
 
-const SUBSAMPLES: usize = 16;
+/// Number of horizontal samples per device pixel.
+const CT_X_SAMPLES: usize = 6;
+const CT_Y_SAMPLES: usize = 8;
+const GRAY_SAMPLES: usize = 4;
 
 pub fn rasterize(outline: &Outline, clear_type: bool, aliased: bool) -> Mask {
     if outline.contours.is_empty() {
@@ -74,98 +81,161 @@ pub fn rasterize(outline: &Outline, clear_type: bool, aliased: bool) -> Mask {
         return Mask::default();
     }
 
-    let left = min_x.floor() as i32;
     let top = min_y.floor() as i32;
-    let right = max_x.ceil() as i32;
     let bottom = max_y.ceil() as i32;
-    let width = right - left;
     let height = bottom - top;
-    if width <= 0 || height <= 0 || width > 16384 || height > 16384 {
+    if height <= 0 || height > 16384 {
         return Mask::default();
     }
-    let channels = if clear_type { 3 } else { 1 };
-    let mut acc = vec![0u32; width as usize * height as usize * channels];
-
-    if aliased {
-        for y in 0..height {
-            let yy = top as f32 + y as f32 + 0.5;
-            let spans = spans_at(outline, yy);
-            for (x0, x1) in spans {
-                let sx = ((x0 + x1) * 0.5).floor() as i32 - left;
-                if sx >= 0 && sx < width {
-                    let i = (y as usize * width as usize + sx as usize) * channels;
-                    for c in 0..channels {
-                        acc[i + c] = 255;
-                    }
-                }
-            }
-        }
+    let (xs, ys) = if aliased {
+        (1usize, 1usize)
+    } else if clear_type {
+        (CT_X_SAMPLES, CT_Y_SAMPLES)
     } else {
-        // A span crossing a pixel contributes its exact horizontal overlap
-        // with each of the three ClearType subpixel columns, vertically
-        // averaged over SUBSAMPLES scanlines.
-        let mut spans = Vec::new();
-        for y in 0..height {
-            for sub in 0..SUBSAMPLES {
-                let yy = top as f32 + y as f32 + (sub as f32 + 0.5) / SUBSAMPLES as f32;
-                spans_at_into(outline, yy, &mut spans);
-                for &(x0, x1) in &spans {
-                    if x1 <= x0 {
+        (GRAY_SAMPLES, GRAY_SAMPLES)
+    };
+
+    // xbin: one count per 1/xs pixel column. The row is one line of samples.
+    let mut xmin = i32::MAX;
+    let mut xmax = i32::MIN;
+    let mut rows: Vec<Vec<u32>> = Vec::with_capacity(height as usize);
+    let mut spans = Vec::new();
+    for y in 0..height {
+        let mut counts: Vec<u32> = Vec::new();
+        let mut row_min = i32::MAX;
+        let mut row_max = i32::MIN;
+        for sub in 0..ys {
+            let yy = top as f32 + y as f32 + (sub as f32 + 0.5) / ys as f32;
+            spans_at_into(outline, yy, &mut spans);
+            for &(x0, x1) in &spans {
+                if x1 <= x0 {
+                    continue;
+                }
+                let j0 = ((x0 * xs as f32) - 0.5).ceil() as i32;
+                let j1 = ((x1 * xs as f32) - 0.5).floor() as i32;
+                for j in j0..=j1 {
+                    if j < 0 {
                         continue;
                     }
-                    if channels == 3 {
-                        let start = x0.floor() as i32;
-                        let end = x1.ceil() as i32;
-                        for px in start..end {
-                            if px < left || px >= right {
-                                continue;
-                            }
-                            let pxf = px as f32;
-                            for col in 0..3 {
-                                let cl = pxf + col as f32 / 3.0;
-                                let cr = cl + 1.0 / 3.0;
-                                let overlap = (x1.min(cr) - x0.max(cl)).max(0.0);
-                                if overlap > 0.0 {
-                                    let i = (y as usize * width as usize
-                                        + (px - left) as usize)
-                                        * 3
-                                        + col;
-                                    acc[i] += (overlap / (1.0 / 3.0) * 255.0
-                                        / SUBSAMPLES as f32
-                                        + 0.5) as u32;
-                                }
-                            }
-                        }
-                    } else {
-                        let start = x0.floor() as i32;
-                        let end = x1.ceil() as i32;
-                        for px in start..end {
-                            let pxf = px as f32;
-                            let overlap = (x1.min(pxf + 1.0) - x0.max(pxf)).max(0.0);
-                            if overlap > 0.0 {
-                                let x = px - left;
-                                if x >= 0 && x < width {
-                                    let i = y as usize * width as usize + x as usize;
-                                    acc[i] += (overlap * 255.0 / SUBSAMPLES as f32 + 0.5) as u32;
-                                }
-                            }
-                        }
+                    if counts.len() <= j as usize {
+                        counts.resize(j as usize + 1, 0);
                     }
+                    counts[j as usize] += 1;
+                    row_min = row_min.min(j);
+                    row_max = row_max.max(j);
                 }
             }
         }
+        if row_min != i32::MAX {
+            xmin = xmin.min(row_min);
+            xmax = xmax.max(row_max);
+        }
+        rows.push(counts);
+    }
+    if xmin == i32::MAX {
+        return Mask::default();
     }
 
-    let mut data = vec![0u8; acc.len()];
-    for (d, a) in data.iter_mut().zip(acc.iter()) {
-        *d = (*a).min(255) as u8;
+    if aliased {
+        let left = xmin;
+        let width = xmax - xmin + 1;
+        let mut data = vec![0u8; width as usize * height as usize];
+        for (row, counts) in rows.iter().enumerate() {
+            for j in xmin..=xmax {
+                if counts.get(j as usize).copied().unwrap_or(0) > 0 {
+                    data[row * width as usize + (j - xmin) as usize] = 255;
+                }
+            }
+        }
+        return Mask {
+            left,
+            top,
+            width,
+            height,
+            channels: 1,
+            data,
+        };
+    }
+
+    if clear_type {
+        // One 1/3-pixel column is two 1/6-pixel samples.
+        let s_min = xmin / 2;
+        let s_max = xmax / 2;
+        let out_min = s_min - 1;
+        let out_max = s_max + 1;
+        let base = out_min - 1;
+        let left = out_min.div_euclid(3);
+        let right = out_max.div_euclid(3) + 1;
+        let width = right - left;
+        let mut s = vec![0f32; (out_max - base + 2) as usize];
+        let mut data = vec![0u8; width as usize * height as usize * 3];
+        for (row, counts) in rows.iter().enumerate() {
+            s.fill(0.0);
+            for b in base..=out_max + 1 {
+                let a = if 2 * b >= 0 {
+                    counts.get((2 * b) as usize).copied().unwrap_or(0) as f32
+                } else {
+                    0.0
+                };
+                let c = if 2 * b + 1 >= 0 {
+                    counts.get((2 * b + 1) as usize).copied().unwrap_or(0) as f32
+                } else {
+                    0.0
+                };
+                s[(b - base) as usize] = (a + c) / (2.0 * ys as f32);
+            }
+            for b in out_min..=out_max {
+                let i = (b - base) as usize;
+                let y = (s[i - 1] + s[i] + s[i + 1]) / 3.0;
+                let px = b.div_euclid(3) - left;
+                let col = b.rem_euclid(3) as usize;
+                if px >= 0 && px < width {
+                    let di = (row * width as usize + px as usize) * 3 + col;
+                    data[di] = (y * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        return Mask {
+            left,
+            top,
+            width,
+            height,
+            channels: 3,
+            data,
+        };
+    }
+
+    let left = xmin.div_euclid(GRAY_SAMPLES as i32);
+    let right = xmax.div_euclid(GRAY_SAMPLES as i32) + 1;
+    let width = right - left;
+    let mut data = vec![0u8; width as usize * height as usize];
+    let total = (xs * ys) as f32;
+    let mut pixel_counts = vec![0u32; width as usize];
+    for (row, counts) in rows.iter().enumerate() {
+        pixel_counts.fill(0);
+        for j in xmin..=xmax {
+            if j < 0 {
+                continue;
+            }
+            let c = counts.get(j as usize).copied().unwrap_or(0);
+            if c == 0 {
+                continue;
+            }
+            let x = j.div_euclid(GRAY_SAMPLES as i32) - left;
+            if x >= 0 && x < width {
+                pixel_counts[x as usize] += c;
+            }
+        }
+        for (x, &c) in pixel_counts.iter().enumerate() {
+            data[row * width as usize + x] = (c as f32 / total * 255.0 + 0.5) as u8;
+        }
     }
     Mask {
         left,
         top,
         width,
         height,
-        channels: channels as u8,
+        channels: 1,
         data,
     }
 }
@@ -204,10 +274,8 @@ fn spans_at_into(outline: &Outline, y: f32, out: &mut Vec<(f32, f32)>) {
         winding += dir;
         if before == 0 && winding != 0 {
             start = x;
-        } else if before != 0 && winding == 0 {
-            if x > start {
-                out.push((start, x));
-            }
+        } else if before != 0 && winding == 0 && x > start {
+            out.push((start, x));
         }
     }
 }
@@ -229,7 +297,13 @@ mod tests {
         };
         let m = rasterize(&outline, false, false);
         assert_eq!((m.left, m.top, m.width, m.height), (1, 1, 4, 4));
-        assert!(m.data.iter().any(|&v| v > 0), "mask is empty: {:?}", m.data);
         assert_eq!(m.data[0], 255);
+        let ct = rasterize(&outline, true, false);
+        assert_eq!((ct.left, ct.top, ct.width, ct.height), (0, 1, 6, 4));
+        for row in ct.data.chunks(ct.width as usize * 3) {
+            assert_eq!(&row[..3], &[0, 0, 85]);
+            assert_eq!(&row[3..6], &[170, 255, 255]);
+            assert_eq!(&row[(ct.width as usize - 1) * 3..], &[85, 0, 0]);
+        }
     }
 }
