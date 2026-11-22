@@ -154,8 +154,10 @@ pub fn rasterize_with(outline: &Outline, sampling: Sampling) -> Mask {
     if !min_x.is_finite() || !max_x.is_finite() || max_x <= min_x || max_y <= min_y {
         return Mask::default();
     }
-    let top = min_y.floor() as i32;
-    let bottom = max_y.ceil() as i32;
+    // One spare row above and below: dropout control may turn on a sample
+    // outside the outline's extent.
+    let top = min_y.floor() as i32 - 1;
+    let bottom = max_y.ceil() as i32 + 1;
     let height = bottom - top;
     if height <= 0 || height > 16384 || (max_x - min_x) > 16384.0 {
         return Mask::default();
@@ -212,7 +214,9 @@ pub fn rasterize_with(outline: &Outline, sampling: Sampling) -> Mask {
                 if r1 >= r0 {
                     continue;
                 }
-                // The sample row nearest the span's middle.
+                // The sample row nearest the span's middle. (Isolated bars
+                // in probe fonts take the row above instead; real strokes
+                // follow the middle far better. Open question.)
                 let r = (((y0 + y1) * 0.5 - top as f32) * ys as f32).floor() as i64;
                 if r >= 0 && (r as usize) < sub_rows {
                     bits[r as usize * columns + k] = true;
