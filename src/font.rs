@@ -189,6 +189,30 @@ impl FontData {
     }
 }
 
+/// gasp behaviour bits.
+pub const GASP_GRIDFIT: u16 = 0x1;
+pub const GASP_DOGRAY: u16 = 0x2;
+pub const GASP_SYMMETRIC_GRIDFIT: u16 = 0x4;
+pub const GASP_SYMMETRIC_SMOOTHING: u16 = 0x8;
+
+impl FontData {
+    /// The gasp table's version and the behaviour of the range holding
+    /// `ppem`, if the font has one.
+    pub fn gasp(&self, ppem: u32) -> Option<(u16, u16)> {
+        let t = self.table(b"gasp")?;
+        let rd = |o: usize| t.get(o..o + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+        let version = rd(0)?;
+        let count = rd(2)? as usize;
+        for i in 0..count {
+            let max = rd(4 + i * 4)? as u32;
+            if ppem <= max {
+                return Some((version, rd(6 + i * 4)?));
+            }
+        }
+        None
+    }
+}
+
 fn get_u16(face: &Face<'_>, table: &[u8; 4], offset: usize) -> Option<u16> {
     let data = face.raw_face().table(ttf_parser::Tag::from_bytes(table))?;
     let bytes = data.get(offset..offset + 2)?;
@@ -216,6 +240,8 @@ impl Outline {
 /// glyph's own origin on the baseline.
 pub struct OutlineSink<'a> {
     pub scale: f32,
+    /// When nonzero, `scale` as 16.16 fixed point, and points round to 26.6.
+    pub fixed_scale: i64,
     pub origin_x: f32,
     pub origin_y: f32,
     /// Extra synthetic bold, in font units.
@@ -229,6 +255,12 @@ pub struct OutlineSink<'a> {
 impl<'a> OutlineSink<'a> {
     fn map(&self, x: f32, y: f32) -> Point {
         let bold = if self.bold != 0.0 && x >= 0.0 { self.bold } else { 0.0 };
+        if self.fixed_scale != 0 {
+            return Point {
+                x: self.origin_x + fixed_scale_coord(x - bold, self.fixed_scale),
+                y: self.origin_y - fixed_scale_coord(y, self.fixed_scale),
+            };
+        }
         Point {
             x: self.origin_x + (x - bold) * self.scale,
             y: self.origin_y - y * self.scale,
@@ -273,8 +305,6 @@ impl OutlineBuilder for OutlineSink<'_> {
         let p0 = *self.current.last().unwrap_or(&self.start);
         let p1 = self.map(x1, y1);
         let p2 = self.map(x, y);
-        // Fixed subdivision, chosen so a full-em curve at the largest size we
-        // rasterize stays below a tenth of a pixel.
         let steps = curve_steps(p0, p1, p2);
         for i in 1..=steps {
             let t = i as f32 / steps as f32;
@@ -291,14 +321,7 @@ impl OutlineBuilder for OutlineSink<'_> {
         let p1 = self.map(x1, y1);
         let p2 = self.map(x2, y2);
         let p3 = self.map(x, y);
-        let steps = curve_steps(
-            p0,
-            p3,
-            Point {
-                x: p1.x.max(p2.x),
-                y: p1.y.max(p2.y),
-            },
-        );
+        let steps = cubic_steps(p0, p1, p2, p3);
         for i in 1..=steps {
             let t = i as f32 / steps as f32;
             let mt = 1.0 - t;
@@ -327,9 +350,39 @@ impl OutlineBuilder for OutlineSink<'_> {
     }
 }
 
+/// The reference scaler holds pixels per design unit as 16.16 fixed point
+/// and rounds scaled coordinates to 26.6. Its outlines therefore sit up to a
+/// 64th of a pixel away from the exact scale, which decides which sample rows
+/// an edge crosses.
+pub fn fixed_scale(scale: f32) -> i64 {
+    (scale as f64 * 65536.0).round() as i64
+}
+
+fn fixed_scale_coord(units: f32, fixed: i64) -> f32 {
+    let v = units as f64 * fixed as f64 / 1024.0;
+    (v.round() / 64.0) as f32
+}
+
+/// Flattening tolerance in pixels. The reference rasterizer behaves as if it
+/// intersected the true curves with every sample row, so the chords have to
+/// stay well inside one 26.6 unit.
+const FLATTEN_TOLERANCE: f32 = 1.0 / 4096.0;
+
+/// Segments for a quadratic through `a`, `b`, `c` so that no chord strays more
+/// than the tolerance: the deviation of n uniform chords is |a - 2b + c| / 8n².
 fn curve_steps(a: Point, b: Point, c: Point) -> usize {
-    let d = (a.x - b.x).abs().max((a.y - b.y).abs()) + (b.x - c.x).abs().max((b.y - c.y).abs());
-    ((d * 0.7).ceil() as usize).clamp(4, 64)
+    let dx = a.x - 2.0 * b.x + c.x;
+    let dy = a.y - 2.0 * b.y + c.y;
+    let dd = (dx * dx + dy * dy).sqrt();
+    ((dd / (8.0 * FLATTEN_TOLERANCE)).sqrt().ceil() as usize).clamp(1, 1024)
+}
+
+/// The same bound for a cubic, from the larger of its two second differences.
+fn cubic_steps(p0: Point, p1: Point, p2: Point, p3: Point) -> usize {
+    let d1 = ((p0.x - 2.0 * p1.x + p2.x).powi(2) + (p0.y - 2.0 * p1.y + p2.y).powi(2)).sqrt();
+    let d2 = ((p1.x - 2.0 * p2.x + p3.x).powi(2) + (p1.y - 2.0 * p2.y + p3.y).powi(2)).sqrt();
+    let dd = 0.75 * d1.max(d2);
+    ((dd / FLATTEN_TOLERANCE).sqrt().ceil() as usize).clamp(1, 1024)
 }
 
 /// Extract an outline in device space. The em scale is passed in device
@@ -352,6 +405,7 @@ pub fn glyph_outline(
     };
     let mut sink = OutlineSink {
         scale,
+        fixed_scale: fixed_scale(scale),
         origin_x,
         origin_y,
         bold,
@@ -455,6 +509,7 @@ pub fn glyph_outline_hinted(
         let mut sink = OutlineSink {
             // FreeType already returns device-space pixels here.
             scale: 1.0,
+            fixed_scale: 0,
             origin_x,
             origin_y,
             bold,

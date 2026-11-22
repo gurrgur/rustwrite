@@ -93,14 +93,14 @@ pub fn face_vt() -> &'static [usize] {
             s[24] = face_get_gdi_compatible_glyph_advances as usize;
             s[25] = face_get_kerning as usize;
             s[26] = face_has_kerning as usize;
-            s[27] = face_get_recommended_rendering_mode as usize;
+            s[27] = face_get_recommended_rendering_mode1 as usize;
             s[28] = face_get_vertical_glyph_variants as usize;
             s[29] = face_has_vertical_variants as usize;
             s[30] = face_is_color_font as usize;
             s[31] = face_get_color_palette_count as usize;
             s[32] = face_get_palette_entry_count as usize;
             s[33] = face_get_palette_entries as usize;
-            s[34] = face_get_recommended_rendering_mode as usize;
+            s[34] = face_get_recommended_rendering_mode2 as usize;
             s[35] = face_get_font_face_reference as usize;
             s[36] = face_get_panose as usize;
             s[37] = face_get_weight as usize;
@@ -110,7 +110,7 @@ pub fn face_vt() -> &'static [usize] {
             s[41] = face_get_face_names as usize;
             s[42] = face_get_informational_strings as usize;
             s[43] = face_has_character as usize;
-            s[44] = face_get_recommended_rendering_mode as usize;
+            s[44] = face_get_recommended_rendering_mode2 as usize;
             s[45] = face_is_character_local as usize;
             s[46] = face_is_glyph_local as usize;
             s[47] = face_are_characters_local as usize;
@@ -442,23 +442,155 @@ unsafe extern "system" fn face_get_glyph_run_outline(
     S_OK
 }
 
+const DWRITE_OUTLINE_THRESHOLD_ALIASED: i32 = 1;
+
+/// Rendering and grid-fit mode the reference picks for a run, as observed
+/// across fonts and sizes:
+///
+/// - From 100 pixels per em up, glyphs are drawn as outlines.
+/// - GDI measuring modes always map to their GDI rendering mode and fit to
+///   the grid.
+/// - Natural measuring reads the gasp range at the rounded ppem. A version 1
+///   table decides with its symmetric bits; older tables (and fonts without
+///   one) always grid-fit and smooth symmetrically from 21 ppem.
+pub fn recommend_mode(
+    data: &crate::font::FontData,
+    em_px: f32,
+    outline_threshold: i32,
+    measuring: i32,
+) -> (i32, i32) {
+    let ppem = (em_px + 0.5).floor().max(0.0) as u32;
+    let gasp = data.gasp(ppem);
+    let grid = match gasp {
+        Some((v, flags)) if v >= 1 => {
+            if flags & crate::font::GASP_SYMMETRIC_GRIDFIT != 0 {
+                DWRITE_GRID_FIT_MODE_ENABLED
+            } else {
+                DWRITE_GRID_FIT_MODE_DISABLED
+            }
+        }
+        _ => DWRITE_GRID_FIT_MODE_ENABLED,
+    };
+    let outline_at = if outline_threshold == DWRITE_OUTLINE_THRESHOLD_ALIASED {
+        350.0
+    } else {
+        100.0
+    };
+    if em_px >= outline_at {
+        return (DWRITE_RENDERING_MODE_OUTLINE, grid);
+    }
+    match measuring {
+        DWRITE_MEASURING_MODE_GDI_CLASSIC => {
+            return (DWRITE_RENDERING_MODE_GDI_CLASSIC, DWRITE_GRID_FIT_MODE_ENABLED)
+        }
+        DWRITE_MEASURING_MODE_GDI_NATURAL => {
+            return (DWRITE_RENDERING_MODE_GDI_NATURAL, DWRITE_GRID_FIT_MODE_ENABLED)
+        }
+        _ => {}
+    }
+    let symmetric = match gasp {
+        Some((v, flags)) if v >= 1 => flags & crate::font::GASP_SYMMETRIC_SMOOTHING != 0,
+        _ => ppem > 20,
+    };
+    let mode = if symmetric {
+        DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC
+    } else {
+        DWRITE_RENDERING_MODE_NATURAL
+    };
+    (mode, grid)
+}
+
+/// Pixels per em after DPI and the transform's uniform scale.
+pub fn device_em(em_size: f32, dpi_y: f32, transform: *const DWriteMatrix) -> f32 {
+    let mut em = em_size * dpi_y / 96.0;
+    if !transform.is_null() {
+        let m = unsafe { *transform };
+        em *= (m.m11 * m.m22 - m.m12 * m.m21).abs().sqrt();
+    }
+    em
+}
+
+/// A rendering mode forced by the rendering params, if any.
+unsafe fn params_mode(params: *mut c_void) -> Option<i32> {
+    if params.is_null() {
+        return None;
+    }
+    let vt = *params.cast::<*const usize>();
+    let get: unsafe extern "system" fn(*mut c_void) -> i32 = std::mem::transmute(*vt.add(7));
+    match get(params) {
+        DWRITE_RENDERING_MODE_DEFAULT => None,
+        m => Some(m),
+    }
+}
+
+/// IDWriteFontFace::GetRecommendedRenderingMode. Unlike the later versions it
+/// insists on rendering params.
 unsafe extern "system" fn face_get_recommended_rendering_mode(
-    _this: *mut c_void,
+    this: *mut c_void,
     em_size: f32,
-    _pixels_per_dip: f32,
-    _measuring_mode: i32,
-    _params: *mut c_void,
+    pixels_per_dip: f32,
+    measuring_mode: i32,
+    params: *mut c_void,
     mode: *mut i32,
 ) -> HRESULT {
-    if !mode.is_null() {
-        // DWriteCore on Windows 11 22H2 recommends natural symmetric text at
-        // every size Segoe UI is used at, including 96 DIPs.
-        *mode = if em_size >= 256.0 {
-            DWRITE_RENDERING_MODE_OUTLINE
-        } else {
-            DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC
-        };
+    if mode.is_null() {
+        return E_INVALIDARG;
     }
+    if params.is_null() {
+        *mode = DWRITE_RENDERING_MODE_DEFAULT;
+        return E_INVALIDARG;
+    }
+    let face = &*face_ptr(this);
+    *mode = params_mode(params).unwrap_or_else(|| {
+        recommend_mode(&face.data, em_size * pixels_per_dip, 0, measuring_mode).0
+    });
+    S_OK
+}
+
+/// IDWriteFontFace1::GetRecommendedRenderingMode.
+unsafe extern "system" fn face_get_recommended_rendering_mode1(
+    this: *mut c_void,
+    em_size: f32,
+    _dpi_x: f32,
+    dpi_y: f32,
+    transform: *const DWriteMatrix,
+    _is_sideways: i32,
+    outline_threshold: i32,
+    measuring_mode: i32,
+    mode: *mut i32,
+) -> HRESULT {
+    if mode.is_null() {
+        return E_INVALIDARG;
+    }
+    let face = &*face_ptr(this);
+    let em = device_em(em_size, dpi_y, transform);
+    *mode = recommend_mode(&face.data, em, outline_threshold, measuring_mode).0;
+    S_OK
+}
+
+/// IDWriteFontFace2 and IDWriteFontFace3::GetRecommendedRenderingMode. The
+/// two differ only in the rendering-mode enum, whose shared values agree.
+unsafe extern "system" fn face_get_recommended_rendering_mode2(
+    this: *mut c_void,
+    em_size: f32,
+    _dpi_x: f32,
+    dpi_y: f32,
+    transform: *const DWriteMatrix,
+    _is_sideways: i32,
+    outline_threshold: i32,
+    measuring_mode: i32,
+    params: *mut c_void,
+    mode: *mut i32,
+    grid_fit: *mut i32,
+) -> HRESULT {
+    if mode.is_null() || grid_fit.is_null() {
+        return E_INVALIDARG;
+    }
+    let face = &*face_ptr(this);
+    let em = device_em(em_size, dpi_y, transform);
+    let (m, g) = recommend_mode(&face.data, em, outline_threshold, measuring_mode);
+    *mode = params_mode(params).unwrap_or(m);
+    *grid_fit = g;
     S_OK
 }
 

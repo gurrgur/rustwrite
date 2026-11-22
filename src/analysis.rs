@@ -1,10 +1,13 @@
 //! IDWriteGlyphRunAnalysis: rasterizes a glyph run into an alpha texture.
 
 use crate::com::*;
-use crate::face::{face_from_ptr, DWriteMatrix, DWRITE_RENDERING_MODE_ALIASED};
+use crate::face::{
+    face_from_ptr, DWriteMatrix, DWRITE_RENDERING_MODE_ALIASED,
+    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+};
 use crate::font::{glyph_outline_hinted, Point};
 use crate::guid::*;
-use crate::raster::{rasterize, Mask};
+use crate::raster::{rasterize_with, Mask, Sampling};
 use std::ffi::c_void;
 use std::sync::Mutex;
 
@@ -123,6 +126,25 @@ pub fn create(
             }
         }
     }
+    // Resolve DEFAULT modes the way the factory's recommendation would.
+    let face = unsafe { face_from_ptr(r.font_face) };
+    let em_px = crate::face::device_em(em_size * pixels_per_dip, 96.0, transform);
+    let (rec_mode, rec_grid) = crate::face::recommend_mode(&face.data, em_px, 0, measuring_mode);
+    let rendering_mode = if rendering_mode == crate::face::DWRITE_RENDERING_MODE_DEFAULT {
+        rec_mode
+    } else {
+        rendering_mode
+    };
+    let grid_fit_mode = if grid_fit_mode != crate::face::DWRITE_GRID_FIT_MODE_DEFAULT {
+        grid_fit_mode
+    } else if matches!(
+        rendering_mode,
+        crate::face::DWRITE_RENDERING_MODE_GDI_CLASSIC | crate::face::DWRITE_RENDERING_MODE_GDI_NATURAL
+    ) {
+        crate::face::DWRITE_GRID_FIT_MODE_ENABLED
+    } else {
+        rec_grid
+    };
     let analysis = GlyphRunAnalysis {
         header: Header::new(analysis_vt()),
         face: r.font_face,
@@ -168,13 +190,24 @@ impl GlyphRunAnalysis {
         let mut pen = 0.0f32;
         for i in 0..self.glyphs.len() {
             let (ox, oy) = self.glyph_offsets[i];
-            let outline = glyph_outline_hinted(
-                &face.data,
-                self.glyphs[i],
-                scale,
-                self.origin_x + pen + ox,
-                self.origin_y - oy,
-            );
+            let hinted = self.grid_fit_mode != crate::face::DWRITE_GRID_FIT_MODE_DISABLED;
+            let outline = if hinted {
+                glyph_outline_hinted(
+                    &face.data,
+                    self.glyphs[i],
+                    scale,
+                    self.origin_x + pen + ox,
+                    self.origin_y - oy,
+                )
+            } else {
+                crate::font::glyph_outline(
+                    &face.data,
+                    self.glyphs[i],
+                    scale,
+                    self.origin_x + pen + ox,
+                    self.origin_y - oy,
+                )
+            };
             contours.extend(outline.contours);
             pen += self.glyph_advances[i];
         }
@@ -192,7 +225,12 @@ impl GlyphRunAnalysis {
                 }
             }
         }
-        let mask = rasterize(&outline, clear_type, aliased);
+        let sampling = Sampling::for_mode(
+            aliased,
+            clear_type,
+            self.rendering_mode == DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+        );
+        let mask = rasterize_with(&outline, sampling);
         *slot = Some(mask.clone());
         mask
     }
