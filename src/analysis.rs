@@ -192,13 +192,7 @@ impl GlyphRunAnalysis {
             let (ox, oy) = self.glyph_offsets[i];
             let hinted = self.grid_fit_mode != crate::face::DWRITE_GRID_FIT_MODE_DISABLED;
             let outline = if hinted {
-                glyph_outline_hinted(
-                    &face.data,
-                    self.glyphs[i],
-                    scale,
-                    self.origin_x + pen + ox,
-                    self.origin_y - oy,
-                )
+                self.hinted_glyph(face, self.glyphs[i], scale, self.origin_x + pen + ox, self.origin_y - oy)
             } else {
                 crate::font::glyph_outline(
                     &face.data,
@@ -233,6 +227,27 @@ impl GlyphRunAnalysis {
         let mask = rasterize_with(&outline, sampling);
         *slot = Some(mask.clone());
         mask
+    }
+}
+
+impl GlyphRunAnalysis {
+    /// Grid-fitted glyph through our interpreter, falling back to the
+    /// unhinted outline when the font cannot be hinted. `RW_HINT=ft` uses
+    /// the FreeType backend instead, for comparison.
+    fn hinted_glyph(&self, face: &crate::face::FontFace, glyph: u16, scale: f32, x: f32, y: f32) -> crate::font::Outline {
+        if std::env::var("RW_HINT").as_deref() == Ok("ft") {
+            return glyph_outline_hinted(&face.data, glyph, scale, x, y);
+        }
+        let data = &face.data;
+        let upem = data.metrics().design_units_per_em.max(1);
+        let head_flags = data.table(b"head").map_or(0, |h| u16::from_be_bytes([h[16], h[17]]));
+        let em_px = scale * upem as f32;
+        let size = crate::hint::size_for(em_px, upem, head_flags);
+        let clear_type = self.antialias_mode != DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE;
+        let config = crate::hint::engine_for(self.rendering_mode, clear_type);
+        let bold = if data.simulations & crate::font::DWRITE_FONT_SIMULATIONS_BOLD != 0 { em_px / 24.0 } else { 0.0 };
+        crate::hint::hinted_outline(data, glyph, size, config, x, y, bold)
+            .unwrap_or_else(|| crate::font::glyph_outline(data, glyph, scale, x, y))
     }
 }
 

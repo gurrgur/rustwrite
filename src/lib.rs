@@ -14,6 +14,7 @@ mod fallback;
 mod font;
 mod fontfile;
 mod guid;
+pub mod hint;
 mod params;
 mod raster;
 mod strings;

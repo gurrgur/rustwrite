@@ -247,9 +247,9 @@ pub struct OutlineSink<'a> {
     /// Extra synthetic bold, in font units.
     pub bold: f32,
     pub contours: &'a mut Vec<Vec<Point>>,
-    current: Vec<Point>,
-    start: Point,
-    closed: bool,
+    pub(crate) current: Vec<Point>,
+    pub(crate) start: Point,
+    pub(crate) closed: bool,
 }
 
 impl<'a> OutlineSink<'a> {

@@ -245,12 +245,15 @@ struct Case {
 
 const CASES: &[Case] = &[
     // Natural symmetric ClearType and grayscale, hinted per gasp.
-    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 0, antialias: 0, limit: 0.8 },
-    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 0, antialias: 1, limit: 0.5 },
-    Case { font: "Segoe-UI-Variable-Static-Display.ttf", mode: 5, grid: 0, antialias: 0, limit: 1.2 },
+    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 0, antialias: 0, limit: 0.1 },
+    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 0, antialias: 1, limit: 0.4 },
+    Case { font: "Segoe-UI-Variable-Static-Display.ttf", mode: 5, grid: 0, antialias: 0, limit: 0.1 },
     // Natural (no vertical antialiasing).
-    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 4, grid: 0, antialias: 0, limit: 1.7 },
-    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 4, grid: 0, antialias: 1, limit: 2.0 },
+    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 4, grid: 0, antialias: 0, limit: 0.8 },
+    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 4, grid: 0, antialias: 1, limit: 1.0 },
+    // Legacy hinting (backward-compatible ClearType) is still far off.
+    Case { font: "Arial.TTF", mode: 5, grid: 0, antialias: 0, limit: 5.5 },
+    Case { font: "Times.TTF", mode: 5, grid: 0, antialias: 0, limit: 8.0 },
     // Unhinted outlines isolate the scaler and the sample grids.
     Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 1, antialias: 0, limit: 0.2 },
     Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 1, antialias: 1, limit: 0.25 },

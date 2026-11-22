@@ -115,3 +115,21 @@ int rw_ft_has_hinting(void)
 {
     return 1;
 }
+
+/* Debug: raw hinted 26.6 points and tags. Returns the point count. */
+int rw_ft_points(const unsigned char* data, unsigned long length,
+                 unsigned int face_index, float ppem, unsigned int glyph,
+                 long* xy, unsigned char* tags, int max)
+{
+    if (!ensure_library()) return -1;
+    FT_Face face = NULL;
+    if (FT_New_Memory_Face(g_library, data, (FT_Long)length, (FT_Long)face_index, &face)) return -2;
+    FT_F26Dot6 size = (FT_F26Dot6)(ppem * 64.0f + 0.5f);
+    FT_Set_Char_Size(face, 0, size, 72, 72);
+    if (FT_Load_Glyph(face, glyph, FT_LOAD_NO_BITMAP | FT_LOAD_NO_AUTOHINT | FT_LOAD_TARGET_NORMAL)) { FT_Done_Face(face); return -3; }
+    FT_Outline* o = &face->glyph->outline;
+    int n = o->n_points < max ? o->n_points : max;
+    for (int i = 0; i < n; i++) { xy[2*i] = o->points[i].x; xy[2*i+1] = o->points[i].y; tags[i] = o->tags[i]; }
+    FT_Done_Face(face);
+    return n;
+}
