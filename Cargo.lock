@@ -116,6 +116,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustwrite-ft"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustwrite",
+]
+
+[[package]]
 name = "rustybuzz"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

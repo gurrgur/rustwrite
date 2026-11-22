@@ -1,0 +1,9 @@
+[cleartype 61290] dwritecore-shim 0.1.0 (impl 815a8df8)
+[cleartype 61290] recorded face 0x5556d2a791e0: /usr/share/fonts/TTF/Segoe-UI-Variable-Static-Text.ttf index=0
+[cleartype 61290] table census while running: faces=1 tracked=0 owners=1 pending=0(0 bare) sfnt=0 dwrite_faces=0 instances=0 memfonts=0(0 as streams)
+[cleartype 61290] DWriteCore factory created (IDWriteFactory2 available)
+[cleartype 61290] face 0x5556d2a791e0: DWrite face ready (/usr/share/fonts/TTF/Segoe-UI-Variable-Static-Text.ttf, index 0)
+[cleartype 61290] rendering params: gamma=1.80 contrast=0.50 clearTypeLevel=1.00 geometry=1
+[cleartype 61290] face 0x5556d2a791e0 at 13.33px: DirectWrite recommends CLEARTYPE_NATURAL_SYMMETRIC
+[cleartype 61290] raster glyph 42 face 0x5556d2a791e0 em 13.3333 bounds 9x9 at (0,-9) shift 0.000,0.000 mode 5 measure 0 texture 3x1 ink 18501
+[cleartype 61290] raster glyph 80 face 0x5556d2a791e0 em 13.3333 bounds 7x7 at (0,-7) shift 0.000,0.000 mode 5 measure 0 texture 3x1 ink 14330

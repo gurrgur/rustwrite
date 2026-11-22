@@ -1,0 +1,14 @@
+#!/bin/sh
+# Run one program with its FreeType text drawn by rustwrite:
+#   rustwrite-run gnome-text-editor
+set -eu
+lib=
+for dir in "$(dirname "$0")/../lib/rustwrite" "$(dirname "$0")/../target/release" /usr/lib/rustwrite; do
+    if [ -e "$dir/librustwrite.so" ]; then
+        lib=$(cd "$dir" && pwd)/librustwrite.so
+        break
+    fi
+done
+[ -n "$lib" ] || { echo "rustwrite-run: librustwrite.so not found" >&2; exit 1; }
+export LD_PRELOAD="$lib${LD_PRELOAD:+:$LD_PRELOAD}"
+exec "$@"

@@ -181,79 +181,23 @@ impl GlyphRunAnalysis {
             return mask.clone();
         }
         let face = unsafe { face_from_ptr(self.face) };
-        let metrics = face.data.metrics();
-        let upem = metrics.design_units_per_em.max(1) as f32;
-        let scale = self.em_size * self.pixels_per_dip / upem;
-        let clear_type = self.antialias_mode != DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE;
-        let aliased = self.rendering_mode == DWRITE_RENDERING_MODE_ALIASED;
-        let sampling = Sampling::for_mode(
-            aliased,
-            clear_type,
-            self.rendering_mode == DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
-        );
-        // The reference moves each glyph by whole samples: its origin snaps
-        // to the sample grid, ties going right and down.
-        let snap = |v: f32, n: usize| -> f32 {
-            if self.transform.is_some() {
-                v
-            } else {
-                (v * n as f32 + 0.5).floor() / n as f32
-            }
+        let mode = crate::render::RenderMode {
+            rendering_mode: self.rendering_mode,
+            hinted: self.grid_fit_mode != crate::face::DWRITE_GRID_FIT_MODE_DISABLED,
+            clear_type: self.antialias_mode != DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
         };
-        let mut contours = Vec::new();
+        let mut origins = Vec::with_capacity(self.glyphs.len());
         let mut pen = 0.0f32;
         for i in 0..self.glyphs.len() {
             let (ox, oy) = self.glyph_offsets[i];
-            let gx = snap(self.origin_x + pen + ox, sampling.xs);
-            let gy = snap(self.origin_y - oy, sampling.ys);
-            let hinted = self.grid_fit_mode != crate::face::DWRITE_GRID_FIT_MODE_DISABLED;
-            let outline = if hinted {
-                self.hinted_glyph(face, self.glyphs[i], scale, gx, gy)
-            } else {
-                crate::font::glyph_outline(&face.data, self.glyphs[i], scale, gx, gy)
-            };
-            contours.extend(outline.contours);
+            origins.push((self.origin_x + pen + ox, self.origin_y - oy));
             pen += self.glyph_advances[i];
         }
-        let mut outline = crate::font::Outline { contours };
-        if let Some(m) = self.transform {
-            // DWrite applies the transform after the em scale, around the run
-            // origin. Our points already carry the origin, so translate to it
-            // before the linear part and then back.
-            for contour in &mut outline.contours {
-                for p in contour {
-                    let x = p.x - self.origin_x;
-                    let y = p.y - self.origin_y;
-                    p.x = self.origin_x + x * m.m11 + y * m.m21 + m.dx;
-                    p.y = self.origin_y + x * m.m12 + y * m.m22 + m.dy;
-                }
-            }
-        }
-        let sampling = Sampling { widen: crate::font::widened_by_reference(&face.data), ..sampling };
-        let mask = rasterize_with(&outline, sampling);
+        let em_px = self.em_size * self.pixels_per_dip;
+        let transform = self.transform.map(|m| (m, self.origin_x, self.origin_y));
+        let mask = crate::render::render_run(&face.data, &self.glyphs, &origins, em_px, mode, transform);
         *slot = Some(mask.clone());
         mask
-    }
-}
-
-impl GlyphRunAnalysis {
-    /// Grid-fitted glyph through our interpreter, falling back to the
-    /// unhinted outline when the font cannot be hinted. `RW_HINT=ft` uses
-    /// the FreeType backend instead, for comparison.
-    fn hinted_glyph(&self, face: &crate::face::FontFace, glyph: u16, scale: f32, x: f32, y: f32) -> crate::font::Outline {
-        if std::env::var("RW_HINT").as_deref() == Ok("ft") {
-            return glyph_outline_hinted(&face.data, glyph, scale, x, y);
-        }
-        let data = &face.data;
-        let upem = data.metrics().design_units_per_em.max(1);
-        let head_flags = data.table(b"head").map_or(0, |h| u16::from_be_bytes([h[16], h[17]]));
-        let em_px = scale * upem as f32;
-        let size = crate::hint::size_for(em_px, upem, head_flags);
-        let clear_type = self.antialias_mode != DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE;
-        let config = crate::hint::engine_for(self.rendering_mode, clear_type);
-        let bold = if data.simulations & crate::font::DWRITE_FONT_SIMULATIONS_BOLD != 0 { em_px / 24.0 } else { 0.0 };
-        crate::hint::hinted_outline(data, glyph, size, config, x, y, bold)
-            .unwrap_or_else(|| crate::font::glyph_outline(data, glyph, scale, x, y))
     }
 }
 

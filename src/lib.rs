@@ -8,15 +8,16 @@
 mod analysis;
 mod collection;
 mod com;
-mod face;
+pub mod face;
 mod factory;
 mod fallback;
-mod font;
+pub mod font;
 mod fontfile;
 mod guid;
 pub mod hint;
 mod params;
-mod raster;
+pub mod raster;
+pub mod render;
 mod strings;
 mod text;
 

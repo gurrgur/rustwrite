@@ -1,3 +1,6 @@
+[workspace]
+members = [".", "interposer"]
+
 [package]
 name = "rustwrite"
 version = "0.1.0"
@@ -8,6 +11,10 @@ license = "MIT OR Apache-2.0"
 [lib]
 name = "dwritecore"
 crate-type = ["cdylib", "rlib"]
+
+[features]
+# Build the FreeType comparison backend (development only).
+ft-compare = []
 
 [dependencies]
 ttf-parser = "0.25"

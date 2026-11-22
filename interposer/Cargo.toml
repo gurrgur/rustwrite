@@ -1,0 +1,14 @@
+[package]
+name = "rustwrite-ft"
+version = "0.1.0"
+edition = "2021"
+description = "LD_PRELOAD FreeType interposer that renders TrueType glyphs through rustwrite"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "rustwrite"
+crate-type = ["cdylib"]
+
+[dependencies]
+rustwrite = { path = ".." }
+libc = "0.2"
