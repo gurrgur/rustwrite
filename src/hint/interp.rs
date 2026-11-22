@@ -1671,7 +1671,10 @@ impl<'a> Exec<'a> {
             cd = -cd;
         }
         let mut d = if self.ms_x() && self.gs.gep[1] != 0 {
-            let o = if op & 4 != 0 { self.round_move(org) } else { org };
+            // The CVT wins only within a sixteenth of the cut-in, whether or
+            // not the instruction rounds.
+            let base = if (cd - org).abs() <= self.gs.cvt_cutin / 16 { cd } else { org };
+            let o = if op & 4 != 0 { self.round_move(base) } else { base };
             ms_min_distance(o, op, self.gs.minimum_distance)
         } else if op & 4 != 0 {
             // The cut-in applies only within one zone.

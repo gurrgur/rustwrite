@@ -614,3 +614,26 @@ pub fn size_for(em_px: f32, upem: u16, head_flags: u16) -> HintSize {
         _ => HintSize::freetype(em_px, upem, head_flags),
     }
 }
+
+#[cfg(test)]
+mod gsdump {
+    use super::*;
+    #[test]
+    fn dump_gs_after_prep() {
+        let Ok(font) = std::env::var("RW_FONT") else { return };
+        let ppem: f32 = std::env::var("RW_PPEM").ok().and_then(|s| s.parse().ok()).unwrap_or(12.0);
+        let bytes = std::fs::read(&font).unwrap();
+        let data = FontData { bytes: Arc::new(bytes), index: 0, simulations: 0 };
+        let face = data.face().unwrap();
+        let head = data.table(b"head").unwrap();
+        let size = HintSize::freetype(ppem, face.units_per_em(), u16::from_be_bytes([head[16], head[17]]));
+        let inst = instance(&data, size, engine_for(4, false)).unwrap();
+        let i = inst.lock().unwrap();
+        eprintln!("gs {:?}", i.gs);
+        if let Ok(idx) = std::env::var("RW_CVT") {
+            for k in idx.split(',').filter_map(|v| v.parse::<usize>().ok()) {
+                eprintln!("cvt[{k}] = {}", i.cvt[k]);
+            }
+        }
+    }
+}
