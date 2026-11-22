@@ -186,21 +186,31 @@ impl GlyphRunAnalysis {
         let scale = self.em_size * self.pixels_per_dip / upem;
         let clear_type = self.antialias_mode != DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE;
         let aliased = self.rendering_mode == DWRITE_RENDERING_MODE_ALIASED;
+        let sampling = Sampling::for_mode(
+            aliased,
+            clear_type,
+            self.rendering_mode == DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+        );
+        // The reference moves each glyph by whole samples: its origin snaps
+        // to the sample grid, ties going right and down.
+        let snap = |v: f32, n: usize| -> f32 {
+            if self.transform.is_some() {
+                v
+            } else {
+                (v * n as f32 + 0.5).floor() / n as f32
+            }
+        };
         let mut contours = Vec::new();
         let mut pen = 0.0f32;
         for i in 0..self.glyphs.len() {
             let (ox, oy) = self.glyph_offsets[i];
+            let gx = snap(self.origin_x + pen + ox, sampling.xs);
+            let gy = snap(self.origin_y - oy, sampling.ys);
             let hinted = self.grid_fit_mode != crate::face::DWRITE_GRID_FIT_MODE_DISABLED;
             let outline = if hinted {
-                self.hinted_glyph(face, self.glyphs[i], scale, self.origin_x + pen + ox, self.origin_y - oy)
+                self.hinted_glyph(face, self.glyphs[i], scale, gx, gy)
             } else {
-                crate::font::glyph_outline(
-                    &face.data,
-                    self.glyphs[i],
-                    scale,
-                    self.origin_x + pen + ox,
-                    self.origin_y - oy,
-                )
+                crate::font::glyph_outline(&face.data, self.glyphs[i], scale, gx, gy)
             };
             contours.extend(outline.contours);
             pen += self.glyph_advances[i];
@@ -219,11 +229,6 @@ impl GlyphRunAnalysis {
                 }
             }
         }
-        let sampling = Sampling::for_mode(
-            aliased,
-            clear_type,
-            self.rendering_mode == DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
-        );
         let mask = rasterize_with(&outline, sampling);
         *slot = Some(mask.clone());
         mask

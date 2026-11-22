@@ -50,6 +50,12 @@ pub struct EngineConfig {
     /// INSTCTRL selector 3: x-direction moves are ignored, and y moves after
     /// both IUPs are ignored.
     pub backward_compat: bool,
+    /// Backward compatibility the way the reference does it instead: x
+    /// moves are carried out, but x distances keep their original length
+    /// (MDRP, MIRP, MSIRP ignore CVT, rounding, minimum distance and the
+    /// requested distance), x positions are not rounded, and x DELTAs are
+    /// ignored. Recovered by probing single instructions.
+    pub ms_compat: bool,
 }
 
 pub const INFO_GRAYSCALE: u32 = 1 << 12;
@@ -244,10 +250,13 @@ struct Exec<'a> {
     fdotp: i64,
     composite: bool,
     backward: bool,
+    /// Microsoft-style compatibility in force (see `EngineConfig`).
+    ms: bool,
     iupx: bool,
     iupy: bool,
     budget: u64,
     trace: bool,
+    xgrid: i64,
     /// Scale applied to `orus` distances: the instance scale, or unity for
     /// composites whose `orus` are already hinted.
     orus_scale: i64,
@@ -265,7 +274,9 @@ struct Frame {
 impl<'a> Exec<'a> {
     fn new(inst: &'a mut Instance, glyph: &'a mut Zone, composite: bool) -> Self {
         let gs = inst.gs;
-        let backward = inst.config.backward_compat && gs.instruct_control & 4 == 0;
+        let compat = inst.config.backward_compat && gs.instruct_control & 4 == 0;
+        let ms = compat && inst.config.ms_compat;
+        let backward = compat && !ms;
         let orus_scale = if composite { 0x10000 } else { inst.scale };
         let mut e = Exec {
             inst,
@@ -275,9 +286,11 @@ impl<'a> Exec<'a> {
             fdotp: 0x4000,
             composite,
             backward,
+            ms,
             iupx: false,
             iupy: false,
             budget: 2_000_000,
+            xgrid: std::env::var("RW_XGRID").ok().and_then(|v| v.parse().ok()).unwrap_or(1),
             trace: cfg!(debug_assertions) && std::env::var_os("RW_TRACE").is_some(),
             orus_scale,
         };
@@ -403,6 +416,15 @@ impl<'a> Exec<'a> {
     // ---- rounding ----------------------------------------------------
 
     fn round(&self, d: i64) -> i64 {
+        if self.xgrid > 1 && self.gs.pv.1 == 0 {
+            // Experimental: x distances round on a finer grid.
+            let k = self.xgrid;
+            return self.round_base(d * k) / k;
+        }
+        self.round_base(d)
+    }
+
+    fn round_base(&self, d: i64) -> i64 {
         let gs = &self.gs;
         match gs.round_state {
             ROUND_OFF => d,
@@ -480,6 +502,22 @@ impl<'a> Exec<'a> {
         }
     }
 
+    /// Whether x-direction compatibility rules apply to the current
+    /// projection.
+    fn ms_x(&self) -> bool {
+        self.ms && self.gs.pv.1 == 0
+    }
+
+    /// Rounding of a point position or distance being set. Compatibility
+    /// mode rounds x on a sixteenth-pixel grid.
+    fn round_move(&self, d: i64) -> i64 {
+        if self.ms_x() {
+            self.round_base(d * 16) / 16
+        } else {
+            self.round(d)
+        }
+    }
+
     fn set_super_round(&mut self, grid_period: i64, selector: i64) {
         let period = match selector & 0xC0 {
             0x00 => grid_period / 2,
@@ -530,13 +568,18 @@ impl<'a> Exec<'a> {
             let op = code[ip];
             if self.trace && (range == RANGE_GLYPH || std::env::var_os("RW_TRACE_ALL").is_some()) {
                 let n = self.stack.len();
+                let pts: Vec<(i64, i64)> = std::env::var("RW_TRACE_PTS")
+                    .ok()
+                    .map(|v| v.split(',').filter_map(|x| x.parse::<usize>().ok()).filter_map(|i| self.glyph.cur.get(i).copied()).collect())
+                    .unwrap_or_default();
                 eprintln!(
-                    "r{range} {ip:5} op {op:02X} stack {:?} pv {:?} fv {:?} gep {:?} rp {:?}",
+                    "r{range} {ip:5} op {op:02X} stack {:?} pv {:?} fv {:?} gep {:?} rp {:?} pts {:?}",
                     &self.stack[n.saturating_sub(6)..],
                     self.gs.pv,
                     self.gs.fv,
                     self.gs.gep,
-                    self.gs.rp
+                    self.gs.rp,
+                    pts
                 );
             }
             let len = insn_len(code, ip).ok_or(Error::Flow)?;
@@ -861,7 +904,7 @@ impl<'a> Exec<'a> {
                 let p = p as usize;
                 let d = if op & 1 != 0 {
                     let cur = self.project(self.zone(0).cur[p], (0, 0));
-                    self.round(cur) - cur
+                    self.round_move(cur) - cur
                 } else {
                     0
                 };
@@ -964,6 +1007,11 @@ impl<'a> Exec<'a> {
                     let o = self.zone(1).org[p];
                     self.zone_mut(1).cur[p] = o;
                 }
+                let mut d = d;
+                if self.ms_x() && self.gs.gep[0] != 0 && self.gs.gep[1] != 0 {
+                    // The requested distance gives way to the original one.
+                    d = self.dual_project(self.zone(1).org[p], self.zone(0).org[rp0]);
+                }
                 let cur = self.project(self.zone(1).cur[p], self.zone(0).cur[rp0]);
                 self.move_point(1, p, d - cur);
                 self.gs.rp[1] = rp0;
@@ -1007,7 +1055,7 @@ impl<'a> Exec<'a> {
                     if (d - org).abs() > self.gs.cvt_cutin {
                         d = org;
                     }
-                    d = self.round(d);
+                    d = self.round_move(d);
                 }
                 self.move_point(0, p, d - org);
                 self.gs.rp[0] = p;
@@ -1512,6 +1560,9 @@ impl<'a> Exec<'a> {
             }
             let d = s * (1 << (6 - self.gs.delta_shift));
             let a = a as usize;
+            if self.ms_x() {
+                continue;
+            }
             if self.backward {
                 let ok = !(self.iupx && self.iupy)
                     && ((self.composite && self.gs.fv.1 != 0)
@@ -1565,11 +1616,19 @@ impl<'a> Exec<'a> {
             let d = self.dual_project(self.zone(1).orus[p], self.zone(0).orus[rp0]);
             mul_fix(d, self.orus_scale)
         };
+        let raw = org;
         if (org - self.gs.sw_value).abs() < self.gs.sw_cutin {
             org = if org >= 0 { self.gs.sw_value } else { -self.gs.sw_value };
         }
         let mut d = if op & 4 != 0 { self.round(org) } else { round_none(org) };
-        if op & 8 != 0 {
+        if self.ms_x() {
+            // Scaled original positions, so an unmoved reference leaves the
+            // point exactly where it is.
+            let o = self.dual_project(self.zone(1).org[p], self.zone(0).org[rp0]);
+            let _ = raw;
+            let o = if op & 4 != 0 { self.round_move(o) } else { o };
+            d = ms_min_distance(o, op, self.gs.minimum_distance);
+        } else if op & 8 != 0 {
             let md = self.gs.minimum_distance;
             if org >= 0 {
                 d = d.max(md);
@@ -1611,7 +1670,10 @@ impl<'a> Exec<'a> {
         if self.gs.auto_flip && (org ^ cd) < 0 {
             cd = -cd;
         }
-        let mut d = if op & 4 != 0 {
+        let mut d = if self.ms_x() && self.gs.gep[1] != 0 {
+            let o = if op & 4 != 0 { self.round_move(org) } else { org };
+            ms_min_distance(o, op, self.gs.minimum_distance)
+        } else if op & 4 != 0 {
             // The cut-in applies only within one zone.
             if self.gs.gep[0] == self.gs.gep[1] && (cd - org).abs() > self.gs.cvt_cutin {
                 cd = org;
@@ -1620,7 +1682,7 @@ impl<'a> Exec<'a> {
         } else {
             round_none(cd)
         };
-        if op & 8 != 0 {
+        if op & 8 != 0 && !(self.ms_x() && self.gs.gep[1] != 0) {
             let md = self.gs.minimum_distance;
             if org >= 0 {
                 d = d.max(md);
@@ -1635,6 +1697,20 @@ impl<'a> Exec<'a> {
         }
         self.gs.rp[2] = p;
         Ok(())
+    }
+}
+
+/// Compatibility-mode x distance: the original length, held to half the
+/// minimum distance when the instruction asks for one.
+fn ms_min_distance(org: i64, op: u8, md: i64) -> i64 {
+    if op & 8 == 0 {
+        return org;
+    }
+    let half = md / 2;
+    if org >= 0 {
+        org.max(half)
+    } else {
+        org.min(-half)
     }
 }
 

@@ -281,6 +281,8 @@ pub fn rasterize_with(outline: &Outline, sampling: Sampling) -> Mask {
     Mask { left, top, width, height, channels: 1, data }
 }
 
+const EDGE_BIAS: f32 = 1.0 / 16384.0;
+
 pub(crate) fn spans_at(outline: &Outline, y: f32) -> Vec<(f32, f32)> {
     let mut out = Vec::new();
     spans_at_into(outline, y, &mut out);
@@ -300,7 +302,14 @@ fn spans_at_into(outline: &Outline, y: f32, out: &mut Vec<(f32, f32)>) {
             let b = contour[(i + 1) % n];
             if (a.y <= y && b.y > y) || (b.y <= y && a.y > y) {
                 let t = (y - a.y) / (b.y - a.y);
-                xs.push((a.x + (b.x - a.x) * t, if b.y > a.y { 1 } else { -1 }));
+                // A sample exactly on an edge belongs to the side the edge
+                // faces: edges running down the device (up the font) count
+                // it as left of them, edges running up as right of them.
+                // For well-formed outlines that includes it either way;
+                // it matters once hinting folds a contour over.
+                let dir = if b.y > a.y { 1 } else { -1 };
+                let x = a.x + (b.x - a.x) * t + dir as f32 * EDGE_BIAS;
+                xs.push((x, dir));
             }
         }
     }

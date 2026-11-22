@@ -49,7 +49,7 @@ struct Key {
     font: (usize, usize, u32),
     index: u32,
     size: (i64, i64, i64),
-    config: (u32, u32, bool),
+    config: (u32, u32, bool, bool),
 }
 
 type Cache = Mutex<HashMap<Key, Option<Arc<Mutex<Instance>>>>>;
@@ -72,7 +72,7 @@ fn instance(data: &FontData, size: HintSize, config: EngineConfig) -> Option<Arc
         ),
         index: data.index,
         size: (size.scale, size.ppem, size.point_size),
-        config: (config.version, config.info_bits, config.backward_compat),
+        config: (config.version, config.info_bits, config.backward_compat, config.ms_compat),
     };
     if let Some(v) = cache().lock().unwrap().get(&key) {
         return v.clone();
@@ -280,7 +280,11 @@ impl Loader<'_> {
         if composite {
             zone.orus = zone.cur.clone();
         }
-        zone.cur[n - 3].0 = (zone.cur[n - 3].0 + 32) & !63;
+        // Natural widths: the compatibility model keeps the advance where
+        // the scaler put it, so distances measured from it stay put.
+        if !self.inst.config.ms_compat {
+            zone.cur[n - 3].0 = (zone.cur[n - 3].0 + 32) & !63;
+        }
         zone.cur[n - 2].1 = (zone.cur[n - 2].1 + 32) & !63;
         zone.cur[n - 1].1 = (zone.cur[n - 1].1 + 32) & !63;
         let saved = [zone.cur[n - 4], zone.cur[n - 3]];
@@ -406,6 +410,7 @@ mod tests {
             version: 40,
             info_bits: INFO_CLEARTYPE | INFO_SUBPIXEL_POSITIONED | INFO_SYMMETRIC_SMOOTHING | INFO_GRAY_CLEARTYPE,
             backward_compat: true,
+            ms_compat: false,
         }
     }
 
@@ -487,7 +492,8 @@ mod debug {
         let font = std::env::var("RW_FONT").unwrap_or("Arial.TTF".into());
         let ppem: f32 = std::env::var("RW_PPEM").ok().and_then(|s| s.parse().ok()).unwrap_or(12.0);
         let g: u16 = std::env::var("RW_GID").ok().and_then(|s| s.parse().ok()).unwrap_or(7);
-        let bytes = std::fs::read(format!("/usr/share/fonts/TTF/{font}")).unwrap();
+        let path = if font.starts_with('/') { font.clone() } else { format!("/usr/share/fonts/TTF/{font}") };
+        let bytes = std::fs::read(path).unwrap();
         let data = FontData { bytes: Arc::new(bytes), index: 0, simulations: 0 };
         let face = data.face().unwrap();
         let head = data.table(b"head").unwrap();
@@ -497,8 +503,20 @@ mod debug {
             version: 40,
             info_bits: interp::INFO_CLEARTYPE | interp::INFO_SUBPIXEL_POSITIONED | interp::INFO_SYMMETRIC_SMOOTHING | interp::INFO_GRAY_CLEARTYPE,
             backward_compat: true,
+            ms_compat: false,
         };
-        let a = ft_points(&data, g, ppem);
+        let ms = std::env::var_os("RW_MS").is_some();
+        let a = if ms {
+            // Unhinted reference instead of FreeType.
+            let tables = GlyfTables::new(data.table(b"glyf").unwrap(), data.table(b"loca").unwrap(), data.table(b"head").unwrap()).unwrap();
+            match tables.glyph(g).unwrap() {
+                Glyph::Simple(sg) => sg.points.iter().map(|p| (mul_fix(p.0 as i64, size.scale), mul_fix(p.1 as i64, size.scale))).collect(),
+                _ => vec![],
+            }
+        } else {
+            ft_points(&data, g, ppem)
+        };
+        let cfg = if ms { super::engine_for(4, false) } else { cfg };
         let b = our_points(&data, g, size, cfg);
         eprintln!("ft {} ours {}", a.len(), b.len());
         for i in 0..a.len().max(b.len()) {
@@ -511,7 +529,8 @@ mod debug {
         let font = std::env::var("RW_FONT").unwrap_or("Arial.TTF".into());
         let ch: char = std::env::var("RW_CH").ok().and_then(|s| s.chars().next()).unwrap_or('H');
         let ppem: f32 = std::env::var("RW_PPEM").ok().and_then(|s| s.parse().ok()).unwrap_or(12.0);
-        let bytes = std::fs::read(format!("/usr/share/fonts/TTF/{font}")).unwrap();
+        let path = if font.starts_with('/') { font.clone() } else { format!("/usr/share/fonts/TTF/{font}") };
+        let bytes = std::fs::read(path).unwrap();
         let data = FontData { bytes: Arc::new(bytes), index: 0, simulations: 0 };
         let face = data.face().unwrap();
         let g = std::env::var("RW_GID").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| data.glyph_index(ch));
@@ -522,6 +541,7 @@ mod debug {
             version: 40,
             info_bits: interp::INFO_CLEARTYPE | interp::INFO_SUBPIXEL_POSITIONED | interp::INFO_SYMMETRIC_SMOOTHING | interp::INFO_GRAY_CLEARTYPE,
             backward_compat: true,
+            ms_compat: false,
         };
         let ft = crate::font::glyph_outline_hinted(&data, g, ppem / face.units_per_em() as f32, 0.0, 0.0);
         let ours = hinted_outline(&data, g, size, cfg, 0.0, 0.0, 0.0).unwrap();
@@ -559,7 +579,13 @@ pub fn engine_for(rendering_mode: i32, clear_type: bool) -> EngineConfig {
     if symmetric {
         bits |= INFO_SYMMETRIC_SMOOTHING;
     }
-    let mut cfg = EngineConfig { version: 40, info_bits: bits, backward_compat: true };
+    // The reference-style compatibility model matches single-instruction
+    // probes but not yet whole legacy fonts, where FreeType's rules still
+    // come closer; it stays opt-in until it wins there too.
+    let mut cfg = EngineConfig { version: 40, info_bits: bits, backward_compat: true, ms_compat: false };
+    if let Ok(v) = std::env::var("RW_MS_COMPAT") {
+        cfg.ms_compat = v != "0";
+    }
     if let Some(v) = std::env::var("RW_GETINFO_VERSION").ok().and_then(|v| v.parse().ok()) {
         cfg.version = v;
     }

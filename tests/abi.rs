@@ -76,7 +76,7 @@ unsafe fn dump_glyph(
     size: f32,
     mode: i32,
 ) -> Option<Dump> {
-    dump_glyph_with(library, font, ch, size, mode, 0, 0)
+    dump_glyph_with(library, font, ch, size, mode, 0, 0, (0.0, 0.0))
 }
 
 unsafe fn dump_glyph_with(
@@ -87,6 +87,7 @@ unsafe fn dump_glyph_with(
     mode: i32,
     grid: i32,
     antialias: i32,
+    origin: (f32, f32),
 ) -> Option<Dump> {
     let factory = library.factory();
     let path = wide(font);
@@ -173,8 +174,8 @@ unsafe fn dump_glyph_with(
         0,
         grid,
         antialias,
-        0.0,
-        0.0,
+        origin.0,
+        origin.1,
         &mut analysis,
     ) < 0
     {
@@ -240,26 +241,31 @@ struct Case {
     mode: i32,
     grid: i32,
     antialias: i32,
+    /// Baseline origin; the reference snaps it to the sample grid.
+    origin: (f32, f32),
     limit: f32,
 }
 
 const CASES: &[Case] = &[
     // Natural symmetric ClearType and grayscale, hinted per gasp.
-    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 0, antialias: 0, limit: 0.1 },
-    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 0, antialias: 1, limit: 0.4 },
-    Case { font: "Segoe-UI-Variable-Static-Display.ttf", mode: 5, grid: 0, antialias: 0, limit: 0.1 },
+    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 0, antialias: 0, origin: (0.0, 0.0), limit: 0.1 },
+    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 0, antialias: 1, origin: (0.0, 0.0), limit: 0.4 },
+    Case { font: "Segoe-UI-Variable-Static-Display.ttf", mode: 5, grid: 0, antialias: 0, origin: (0.0, 0.0), limit: 0.1 },
     // Natural (no vertical antialiasing).
-    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 4, grid: 0, antialias: 0, limit: 0.8 },
-    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 4, grid: 0, antialias: 1, limit: 1.0 },
+    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 4, grid: 0, antialias: 0, origin: (0.0, 0.0), limit: 0.8 },
+    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 4, grid: 0, antialias: 1, origin: (0.0, 0.0), limit: 1.0 },
+    // Fractional origins.
+    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 0, antialias: 0, origin: (0.55, 0.27), limit: 0.1 },
+    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 4, grid: 0, antialias: 1, origin: (0.3, 0.61), limit: 1.0 },
     // Legacy hinting (backward-compatible ClearType) is still far off.
-    Case { font: "Arial.TTF", mode: 5, grid: 0, antialias: 0, limit: 5.5 },
-    Case { font: "Times.TTF", mode: 5, grid: 0, antialias: 0, limit: 8.0 },
+    Case { font: "Arial.TTF", mode: 5, grid: 0, antialias: 0, origin: (0.0, 0.0), limit: 5.5 },
+    Case { font: "Times.TTF", mode: 5, grid: 0, antialias: 0, origin: (0.0, 0.0), limit: 8.0 },
     // Unhinted outlines isolate the scaler and the sample grids.
-    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 1, antialias: 0, limit: 0.2 },
-    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 1, antialias: 1, limit: 0.25 },
-    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 4, grid: 1, antialias: 0, limit: 1.6 },
-    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 4, grid: 1, antialias: 1, limit: 1.6 },
-    Case { font: "Arial.TTF", mode: 5, grid: 1, antialias: 0, limit: 0.4 },
+    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 1, antialias: 0, origin: (0.0, 0.0), limit: 0.2 },
+    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 1, antialias: 1, origin: (0.0, 0.0), limit: 0.25 },
+    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 4, grid: 1, antialias: 0, origin: (0.0, 0.0), limit: 1.6 },
+    Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 4, grid: 1, antialias: 1, origin: (0.0, 0.0), limit: 1.6 },
+    Case { font: "Arial.TTF", mode: 5, grid: 1, antialias: 0, origin: (0.0, 0.0), limit: 0.4 },
 ];
 
 #[test]
@@ -289,10 +295,10 @@ fn pixel_oracle_table() {
             for ch in "Hamburgefonstiv".chars() {
                 for size in [9.0f32, 12.0, 13.333, 16.0, 24.0] {
                     let args = (case.mode, case.grid, case.antialias);
-                    let Some(a) = dump_glyph_with(&oracle, &font, ch, size, args.0, args.1, args.2) else {
+                    let Some(a) = dump_glyph_with(&oracle, &font, ch, size, args.0, args.1, args.2, case.origin) else {
                         continue;
                     };
-                    let b = dump_glyph_with(&ours, &font, ch, size, args.0, args.1, args.2)
+                    let b = dump_glyph_with(&ours, &font, ch, size, args.0, args.1, args.2, case.origin)
                         .unwrap_or_else(|| panic!("our analysis failed for {ch} {size}"));
                     total += masked_diff(&a, &b);
                     n += 1;
