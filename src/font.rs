@@ -189,6 +189,90 @@ impl FontData {
     }
 }
 
+impl FontData {
+    /// The typographic or legacy family name, English where available.
+    pub fn family_name(&self) -> Option<String> {
+        let face = self.face()?;
+        let names = face.names();
+        let pick = |id: u16| {
+            names
+                .into_iter()
+                .filter(|n| n.name_id == id && n.is_unicode())
+                .find_map(|n| n.to_string())
+        };
+        pick(ttf_parser::name_id::TYPOGRAPHIC_FAMILY).or_else(|| pick(ttf_parser::name_id::FAMILY))
+    }
+}
+
+#[allow(dead_code)]
+/// Widens every stem by `strength` pixels horizontally, keeping left edges
+/// in place: the outline is offset outward by half the strength along x
+/// (mitred at vertices), then moved right by the other half.
+pub fn embolden_x(outline: &mut Outline, strength: f32) {
+    if strength == 0.0 {
+        return;
+    }
+    let h = strength / 2.0;
+    // The outward normal of a direction (dx, dy) is (-dy, dx) or its
+    // opposite, depending on the outline's orientation (sign of its area).
+    let area: f32 = outline
+        .contours
+        .iter()
+        .map(|c| {
+            (0..c.len())
+                .map(|i| {
+                    let (a, b) = (c[i], c[(i + 1) % c.len()]);
+                    a.x * b.y - b.x * a.y
+                })
+                .sum::<f32>()
+        })
+        .sum();
+    let sign = if area >= 0.0 { -1.0 } else { 1.0 };
+    for c in &mut outline.contours {
+        let n = c.len();
+        if n < 3 {
+            continue;
+        }
+        let orig = c.clone();
+        for i in 0..n {
+            let prev = orig[(i + n - 1) % n];
+            let cur = orig[i];
+            let next = orig[(i + 1) % n];
+            let (ix, iy) = (cur.x - prev.x, cur.y - prev.y);
+            let (ox, oy) = (next.x - cur.x, next.y - cur.y);
+            let li = (ix * ix + iy * iy).sqrt();
+            let lo = (ox * ox + oy * oy).sqrt();
+            if li == 0.0 || lo == 0.0 {
+                c[i].x = cur.x + h;
+                continue;
+            }
+            let (ix, iy, ox, oy) = (ix / li, iy / li, ox / lo, oy / lo);
+            let d = ix * ox + iy * oy;
+            let mut shift = 0.0;
+            if d > -0.9375 {
+                // x part of the mitre (n_in + n_out) / (1 + d), n = (-dy, dx).
+                let nx = -(iy + oy) * sign;
+                let q = (ox * iy - oy * ix).abs();
+                let l = li.min(lo);
+                shift = if h * q <= l * (1.0 + d) { nx * h / (1.0 + d) } else { nx * l / q.max(1e-6) };
+            }
+            c[i].x = cur.x + h + shift;
+        }
+    }
+}
+
+/// Whether the reference draws this face one sample wider. Regular and
+/// italic Courier New gain one horizontal sample on the right of every
+/// run at every size (1/6 px in ClearType, 1/8 or 1/4 px in grayscale);
+/// renaming the family removes it, and the bold styles do not get it.
+pub fn widened_by_reference(data: &FontData) -> bool {
+    if data.family_name().as_deref() != Some("Courier New") {
+        return false;
+    }
+    let bold = data.face().is_some_and(|f| f.is_bold() || f.weight().to_number() >= 600);
+    !bold
+}
+
 /// gasp behaviour bits.
 pub const GASP_GRIDFIT: u16 = 0x1;
 pub const GASP_DOGRAY: u16 = 0x2;

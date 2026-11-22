@@ -229,6 +229,7 @@ impl GlyphRunAnalysis {
                 }
             }
         }
+        let sampling = Sampling { widen: crate::font::widened_by_reference(&face.data), ..sampling };
         let mask = rasterize_with(&outline, sampling);
         *slot = Some(mask.clone());
         mask

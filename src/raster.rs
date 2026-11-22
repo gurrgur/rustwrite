@@ -77,14 +77,16 @@ pub struct Sampling {
     pub ys: usize,
     /// Weight of each sample row; `None` weighs them equally.
     pub y_weights: Option<&'static [u32]>,
+    /// Extend every run of covered samples one sample to the right.
+    pub widen: bool,
 }
 
 impl Sampling {
     pub const fn aliased() -> Self {
-        Self { clear_type: false, aliased: true, xs: 1, ys: 1, y_weights: None }
+        Self { clear_type: false, aliased: true, xs: 1, ys: 1, y_weights: None, widen: false }
     }
     pub const fn gray() -> Self {
-        Self { clear_type: false, aliased: false, xs: GRAY_SAMPLES, ys: GRAY_SAMPLES, y_weights: None }
+        Self { clear_type: false, aliased: false, xs: GRAY_SAMPLES, ys: GRAY_SAMPLES, y_weights: None, widen: false }
     }
     pub const fn clear_type() -> Self {
         Self {
@@ -93,6 +95,7 @@ impl Sampling {
             xs: CT_X_SAMPLES,
             ys: CT_Y_WEIGHTS.len(),
             y_weights: Some(CT_Y_WEIGHTS),
+            widen: false,
         }
     }
     /// Asymmetric modes (NATURAL, GDI_*) do not antialias vertically.
@@ -130,7 +133,7 @@ pub fn rasterize(outline: &Outline, clear_type: bool, aliased: bool) -> Mask {
 }
 
 pub fn rasterize_with(outline: &Outline, sampling: Sampling) -> Mask {
-    let Sampling { clear_type, aliased, xs, ys, y_weights } = sampling;
+    let Sampling { clear_type, aliased, xs, ys, y_weights, widen } = sampling;
     let weight = |sub: usize| y_weights.map_or(1, |w| w[sub]);
     let weight_sum: u32 = (0..ys).map(weight).sum();
     if outline.contours.is_empty() {
@@ -162,40 +165,92 @@ pub fn rasterize_with(outline: &Outline, sampling: Sampling) -> Mask {
     // stored, so `counts[k]` belongs to column `origin + k`.
     let origin = (min_x * xs as f32).floor() as i32 - 1;
     let columns = ((max_x * xs as f32).ceil() as i32 - origin + 2) as usize;
-    let mut rows: Vec<Vec<u32>> = Vec::with_capacity(height as usize);
-    let mut xmin = i32::MAX;
-    let mut xmax = i32::MIN;
-    let mut first_row = None;
-    let mut last_row = 0;
+    // One flag per sample: sub-row r (of height * ys), column k.
+    let sub_rows = height as usize * ys;
+    let mut bits = vec![false; sub_rows * columns];
     let mut spans = Vec::new();
     let mut extra = Vec::new();
     let mut vertex_ys: Vec<f32> = outline.contours.iter().flatten().map(|p| p.y).collect();
     vertex_ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     vertex_ys.dedup();
-    for y in 0..height {
+    let dropout = dropout_mode();
+    for r in 0..sub_rows {
+        let yy = top as f32 + (r as f32 + 0.5) / ys as f32;
+        spans_at_closed(outline, yy, &vertex_ys, &mut spans, &mut extra);
+        for &(x0, x1) in &spans {
+            // A sample sits at the centre of its column.
+            let j0 = ((x0 * xs as f32) - 0.5).ceil() as i32;
+            let j1 = ((x1 * xs as f32) - 0.5).floor() as i32;
+            if j1 < j0 {
+                if dropout & DROPOUT_H != 0 {
+                    // No sample inside: the one nearest the span's middle.
+                    let j = ((x0 + x1) * 0.5 * xs as f32).floor() as i32;
+                    let k = (j - origin) as usize;
+                    if k < columns {
+                        bits[r * columns + k] = true;
+                    }
+                }
+                continue;
+            }
+            for j in j0..=j1 {
+                bits[r * columns + (j - origin) as usize] = true;
+            }
+        }
+    }
+    if dropout & DROPOUT_V != 0 && ys == 1 {
+        // Thin horizontal strokes that fall between sample rows.
+        let mut vspans = Vec::new();
+        for k in 0..columns {
+            let x = (origin + k as i32) as f32 / xs as f32 + 0.5 / xs as f32;
+            spans_vertical_into(outline, x, &mut vspans);
+            for &(y0, y1, e0, e1) in &vspans {
+                if is_stub(outline, x, 1.0 / xs as f32, e0, e1) {
+                    continue;
+                }
+                let r0 = (((y0 - top as f32) * ys as f32) - 0.5).ceil() as i64;
+                let r1 = (((y1 - top as f32) * ys as f32) - 0.5).floor() as i64;
+                if r1 >= r0 {
+                    continue;
+                }
+                // The sample row nearest the span's middle.
+                let r = (((y0 + y1) * 0.5 - top as f32) * ys as f32).floor() as i64;
+                if r >= 0 && (r as usize) < sub_rows {
+                    bits[r as usize * columns + k] = true;
+                }
+            }
+        }
+    }
+    if widen {
+        for r in 0..sub_rows {
+            let row = &mut bits[r * columns..(r + 1) * columns];
+            for k in (1..columns).rev() {
+                row[k] |= row[k - 1];
+            }
+        }
+    }
+    let mut rows: Vec<Vec<u32>> = Vec::with_capacity(height as usize);
+    let mut xmin = i32::MAX;
+    let mut xmax = i32::MIN;
+    let mut first_row = None;
+    let mut last_row = 0;
+    for y in 0..height as usize {
         let mut counts = vec![0u32; columns];
         let mut hit = false;
         for sub in 0..ys {
-            let yy = top as f32 + y as f32 + (sub as f32 + 0.5) / ys as f32;
-            spans_at_closed(outline, yy, &vertex_ys, &mut spans, &mut extra);
-            for &(x0, x1) in &spans {
-                // A sample sits at the centre of its column.
-                let j0 = ((x0 * xs as f32) - 0.5).ceil() as i32;
-                let j1 = ((x1 * xs as f32) - 0.5).floor() as i32;
-                if j1 < j0 {
-                    continue;
-                }
-                hit = true;
-                xmin = xmin.min(j0);
-                xmax = xmax.max(j1);
-                for j in j0..=j1 {
-                    counts[(j - origin) as usize] += weight(sub);
+            let row = &bits[(y * ys + sub) * columns..(y * ys + sub + 1) * columns];
+            for (k, &on) in row.iter().enumerate() {
+                if on {
+                    counts[k] += weight(sub);
+                    hit = true;
+                    let j = origin + k as i32;
+                    xmin = xmin.min(j);
+                    xmax = xmax.max(j);
                 }
             }
         }
         if hit {
-            first_row.get_or_insert(y);
-            last_row = y;
+            first_row.get_or_insert(y as i32);
+            last_row = y as i32;
         }
         rows.push(counts);
     }
@@ -287,6 +342,94 @@ pub fn rasterize_with(outline: &Outline, sampling: Sampling) -> Mask {
 
 const EDGE_BIAS: f32 = 1.0 / 16384.0;
 
+const DROPOUT_H: u8 = 1;
+const DROPOUT_V: u8 = 2;
+
+/// Which dropout passes run. The reference keeps thin horizontal strokes
+/// that fall between sample rows in the modes with one sample row per
+/// pixel, leaving stroke tips (stubs) alone. `RW_DROPOUT=0|h|v|hv`
+/// overrides, for experiments.
+fn dropout_mode() -> u8 {
+    match std::env::var("RW_DROPOUT").as_deref() {
+        Ok("0") => 0,
+        Ok("h") => DROPOUT_H,
+        Ok("v") => DROPOUT_V,
+        Ok("hv") => DROPOUT_H | DROPOUT_V,
+        _ => DROPOUT_V,
+    }
+}
+
+/// Covered intervals of the vertical line at `x`, in device y, with the
+/// (contour, edge) that bounds each end.
+fn spans_vertical_into(outline: &Outline, x: f32, out: &mut Vec<(f32, f32, (usize, usize), (usize, usize))>) {
+    out.clear();
+    let mut ys: Vec<(f32, i32, (usize, usize))> = Vec::new();
+    for (ci, contour) in outline.contours.iter().enumerate() {
+        let n = contour.len();
+        if n < 3 {
+            continue;
+        }
+        for i in 0..n {
+            let a = contour[i];
+            let b = contour[(i + 1) % n];
+            if (a.x <= x && b.x > x) || (b.x <= x && a.x > x) {
+                let t = (x - a.x) / (b.x - a.x);
+                ys.push((a.y + (b.y - a.y) * t, if b.x > a.x { 1 } else { -1 }, (ci, i)));
+            }
+        }
+    }
+    ys.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut winding = 0;
+    let mut start = (0.0f32, (0, 0));
+    for (y, dir, e) in ys {
+        let before = winding;
+        winding += dir;
+        if before == 0 && winding != 0 {
+            start = (y, e);
+        } else if before != 0 && winding == 0 && y > start.0 {
+            out.push((start.0, y, start.1, e));
+        }
+    }
+}
+
+/// The vertex where the x-monotone run through edge `e` ends, walking
+/// toward larger x (`right`) or smaller x.
+fn run_end(outline: &Outline, e: (usize, usize), right: bool) -> (usize, usize) {
+    let c = &outline.contours[e.0];
+    let n = c.len();
+    let (a, b) = (e.1, (e.1 + 1) % n);
+    let forward = (c[b].x > c[a].x) == right;
+    let mut v = if forward { b } else { a };
+    for _ in 0..n {
+        let w = if forward { (v + 1) % n } else { (v + n - 1) % n };
+        let better = if right { c[w].x >= c[v].x } else { c[w].x <= c[v].x };
+        if !better || w == v {
+            break;
+        }
+        v = w;
+    }
+    (e.0, v)
+}
+
+/// A dropout at column `x` is a stub when its two edges meet at a stroke
+/// tip less than one column away; those are left alone.
+fn is_stub(outline: &Outline, x: f32, step: f32, e0: (usize, usize), e1: (usize, usize)) -> bool {
+    if e0.0 != e1.0 {
+        return false;
+    }
+    for right in [true, false] {
+        let t0 = run_end(outline, e0, right);
+        let t1 = run_end(outline, e1, right);
+        if t0 == t1 {
+            let tip = outline.contours[t0.0][t0.1].x;
+            if (tip - x).abs() < step {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Spans on row `y`, counting samples on a horizontal boundary as inside:
 /// when a vertex lies exactly on the row, the spans just above and just
 /// below are merged.
@@ -366,6 +509,27 @@ fn spans_at_into(outline: &Outline, y: f32, out: &mut Vec<(f32, f32)>) {
 mod tests {
     use super::*;
     use crate::font::{Outline, Point};
+
+    #[test]
+    fn embolden_moves_right_edges_only() {
+        for flip in [false, true] {
+            let mut pts = vec![
+                Point { x: 1.0, y: 1.0 },
+                Point { x: 1.0, y: 5.0 },
+                Point { x: 3.0, y: 5.0 },
+                Point { x: 3.0, y: 1.0 },
+            ];
+            if flip {
+                pts.reverse();
+            }
+            let mut o = Outline { contours: vec![pts] };
+            crate::font::embolden_x(&mut o, 0.5);
+            let xs: Vec<f32> = o.contours[0].iter().map(|p| p.x).collect();
+            let min = xs.iter().cloned().fold(f32::MAX, f32::min);
+            let max = xs.iter().cloned().fold(f32::MIN, f32::max);
+            assert!((min - 1.0).abs() < 1e-5 && (max - 3.5).abs() < 1e-5, "{xs:?}");
+        }
+    }
 
     #[test]
     fn square_covers_pixels() {
