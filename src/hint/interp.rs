@@ -131,7 +131,16 @@ struct Def {
     start: usize,
     end: usize,
     active: bool,
+    /// The body is the common "delta within a ppem range" helper, whose
+    /// SHPIX the reference skips in compatibility mode.
+    range_delta: bool,
 }
+
+/// `MPPEM GTEQ SWAP MPPEM LTEQ AND IF SHPIX ELSE POP POP EIF`: a helper
+/// found in the fpgm of many fonts (Verdana, Arial, Times, Courier,
+/// Georgia, Segoe UI, Roboto...). In ClearType compatibility mode the
+/// reference leaves its SHPIX out, in either direction; native fonts get it.
+const RANGE_DELTA_BODY: &[u8] = &[0x4B, 0x53, 0x23, 0x4B, 0x51, 0x5A, 0x58, 0x38, 0x1B, 0x21, 0x21, 0x59];
 
 const RANGE_FPGM: u8 = 1;
 const RANGE_PREP: u8 = 2;
@@ -252,6 +261,8 @@ struct Exec<'a> {
     backward: bool,
     /// Microsoft-style compatibility in force (see `EngineConfig`).
     ms: bool,
+    /// Executing inside the ppem-range delta helper.
+    in_range_delta: bool,
     iupx: bool,
     iupy: bool,
     budget: u64,
@@ -264,6 +275,7 @@ struct Exec<'a> {
 
 #[derive(Clone, Copy)]
 struct Frame {
+    range_delta: bool,
     range: u8,
     ret: usize,
     start: usize,
@@ -287,6 +299,7 @@ impl<'a> Exec<'a> {
             composite,
             backward,
             ms,
+            in_range_delta: false,
             iupx: false,
             iupy: false,
             budget: 2_000_000,
@@ -502,10 +515,10 @@ impl<'a> Exec<'a> {
         }
     }
 
-    /// Whether x-direction compatibility rules apply to the current
-    /// projection.
+    /// Whether x-direction compatibility rules apply: the move has an x
+    /// component, whatever the projection.
     fn ms_x(&self) -> bool {
-        self.ms && self.gs.pv.1 == 0
+        self.ms && self.gs.fv.0 != 0
     }
 
     /// Rounding of a point position or distance being set. Compatibility
@@ -651,7 +664,8 @@ impl<'a> Exec<'a> {
                     if n < 0 || n as usize >= self.inst.functions.len() {
                         return Err(Error::Bounds);
                     }
-                    self.inst.functions[n as usize] = Def { range, start: next, end, active: true };
+                    let range_delta = code[next..end] == *RANGE_DELTA_BODY;
+                    self.inst.functions[n as usize] = Def { range, start: next, end, active: true, range_delta };
                     ip = end + 1;
                     continue;
                 }
@@ -659,7 +673,7 @@ impl<'a> Exec<'a> {
                 0x89 => {
                     let n = self.pop() as u8;
                     let end = find_endf(code, next)?;
-                    let def = Def { range, start: next, end, active: true };
+                    let def = Def { range, start: next, end, active: true, range_delta: false };
                     if let Some(slot) = self.inst.idefs.iter_mut().find(|(o, _)| *o == n) {
                         slot.1 = def;
                     } else {
@@ -701,7 +715,7 @@ impl<'a> Exec<'a> {
                     if frames.len() >= 64 {
                         return Err(Error::Flow);
                     }
-                    frames.push(Frame { range, ret: next, start: def.start, end: def.end, count });
+                    frames.push(Frame { range_delta: def.range_delta, range, ret: next, start: def.start, end: def.end, count });
                     range = def.range;
                     ip = def.start;
                     continue;
@@ -711,11 +725,12 @@ impl<'a> Exec<'a> {
                         if frames.len() >= 64 {
                             return Err(Error::Flow);
                         }
-                        frames.push(Frame { range, ret: next, start: def.start, end: def.end, count: 1 });
+                        frames.push(Frame { range_delta: false, range, ret: next, start: def.start, end: def.end, count: 1 });
                         range = def.range;
                         ip = def.start;
                         continue;
                     }
+                    self.in_range_delta = frames.last().is_some_and(|f| f.range_delta);
                     match self.exec(op) {
                         Ok(()) => {}
                         // Bad references skip the instruction.
@@ -960,6 +975,13 @@ impl<'a> Exec<'a> {
                     if !same || i != rp {
                         self.shift_point(i, dx, dy, false);
                     }
+                }
+            }
+            0x38 if self.ms && self.in_range_delta => {
+                self.pop();
+                let count = std::mem::replace(&mut self.gs.loop_count, 1);
+                for _ in 0..count {
+                    self.pop();
                 }
             }
             0x38 => {

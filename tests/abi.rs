@@ -257,9 +257,13 @@ const CASES: &[Case] = &[
     // Fractional origins.
     Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 0, antialias: 0, origin: (0.55, 0.27), limit: 0.1 },
     Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 4, grid: 0, antialias: 1, origin: (0.3, 0.61), limit: 1.0 },
-    // Legacy hinting (backward-compatible ClearType) is still far off.
-    Case { font: "Arial.TTF", mode: 5, grid: 0, antialias: 0, origin: (0.0, 0.0), limit: 5.5 },
-    Case { font: "Times.TTF", mode: 5, grid: 0, antialias: 0, origin: (0.0, 0.0), limit: 8.0 },
+    // Legacy hinting (ClearType backward compatibility).
+    Case { font: "Arial.TTF", mode: 5, grid: 0, antialias: 0, origin: (0.0, 0.0), limit: 2.0 },
+    Case { font: "Arial.TTF", mode: 4, grid: 0, antialias: 1, origin: (0.0, 0.0), limit: 2.9 },
+    Case { font: "Times.TTF", mode: 5, grid: 0, antialias: 0, origin: (0.0, 0.0), limit: 5.5 },
+    Case { font: "Verdana.TTF", mode: 5, grid: 0, antialias: 0, origin: (0.0, 0.0), limit: 2.5 },
+    Case { font: "Georgia.TTF", mode: 5, grid: 0, antialias: 0, origin: (0.0, 0.0), limit: 2.5 },
+    Case { font: "cour.ttf", mode: 5, grid: 0, antialias: 0, origin: (0.0, 0.0), limit: 10.5 },
     // Unhinted outlines isolate the scaler and the sample grids.
     Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 1, antialias: 0, origin: (0.0, 0.0), limit: 0.2 },
     Case { font: "Segoe-UI-Variable-Static-Text.ttf", mode: 5, grid: 1, antialias: 1, origin: (0.0, 0.0), limit: 0.25 },

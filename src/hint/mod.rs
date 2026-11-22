@@ -579,10 +579,7 @@ pub fn engine_for(rendering_mode: i32, clear_type: bool) -> EngineConfig {
     if symmetric {
         bits |= INFO_SYMMETRIC_SMOOTHING;
     }
-    // The reference-style compatibility model matches single-instruction
-    // probes but not yet whole legacy fonts, where FreeType's rules still
-    // come closer; it stays opt-in until it wins there too.
-    let mut cfg = EngineConfig { version: 40, info_bits: bits, backward_compat: true, ms_compat: false };
+    let mut cfg = EngineConfig { version: 40, info_bits: bits, backward_compat: true, ms_compat: true };
     if let Ok(v) = std::env::var("RW_MS_COMPAT") {
         cfg.ms_compat = v != "0";
     }

@@ -168,12 +168,16 @@ pub fn rasterize_with(outline: &Outline, sampling: Sampling) -> Mask {
     let mut first_row = None;
     let mut last_row = 0;
     let mut spans = Vec::new();
+    let mut extra = Vec::new();
+    let mut vertex_ys: Vec<f32> = outline.contours.iter().flatten().map(|p| p.y).collect();
+    vertex_ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    vertex_ys.dedup();
     for y in 0..height {
         let mut counts = vec![0u32; columns];
         let mut hit = false;
         for sub in 0..ys {
             let yy = top as f32 + y as f32 + (sub as f32 + 0.5) / ys as f32;
-            spans_at_into(outline, yy, &mut spans);
+            spans_at_closed(outline, yy, &vertex_ys, &mut spans, &mut extra);
             for &(x0, x1) in &spans {
                 // A sample sits at the centre of its column.
                 let j0 = ((x0 * xs as f32) - 0.5).ceil() as i32;
@@ -282,6 +286,34 @@ pub fn rasterize_with(outline: &Outline, sampling: Sampling) -> Mask {
 }
 
 const EDGE_BIAS: f32 = 1.0 / 16384.0;
+
+/// Spans on row `y`, counting samples on a horizontal boundary as inside:
+/// when a vertex lies exactly on the row, the spans just above and just
+/// below are merged.
+fn spans_at_closed(
+    outline: &Outline,
+    y: f32,
+    vertex_ys: &[f32],
+    out: &mut Vec<(f32, f32)>,
+    extra: &mut Vec<(f32, f32)>,
+) {
+    if vertex_ys.binary_search_by(|v| v.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Less)).is_err() {
+        spans_at_into(outline, y, out);
+        return;
+    }
+    spans_at_into(outline, y - EDGE_BIAS, out);
+    spans_at_into(outline, y + EDGE_BIAS, extra);
+    out.extend_from_slice(extra);
+    out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut merged: Vec<(f32, f32)> = Vec::with_capacity(out.len());
+    for &(a, b) in out.iter() {
+        match merged.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    *out = merged;
+}
 
 pub(crate) fn spans_at(outline: &Outline, y: f32) -> Vec<(f32, f32)> {
     let mut out = Vec::new();
