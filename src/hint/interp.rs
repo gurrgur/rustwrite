@@ -1585,6 +1585,14 @@ impl<'a> Exec<'a> {
             if self.ms_x() {
                 continue;
             }
+            if self.ms {
+                // y deltas only reach points already touched in y (or any
+                // point of a composite).
+                if self.composite || self.zone(0).touch[a] & TOUCH_Y != 0 {
+                    self.move_point(0, a, d);
+                }
+                continue;
+            }
             if self.backward {
                 let ok = !(self.iupx && self.iupy)
                     && ((self.composite && self.gs.fv.1 != 0)
