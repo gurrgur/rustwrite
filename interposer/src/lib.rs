@@ -336,6 +336,7 @@ pub unsafe extern "C" fn FT_Load_Glyph(face: FT_Face, glyph: c_uint, flags: i32)
     if !slot.is_null() {
         let key = std::ptr::addr_of!((*slot).outline) as usize;
         slots().lock().unwrap().insert(key, SlotInfo { load_flags: flags, ..Default::default() });
+        widen_metrics(slot, flags);
         if flags & FT_LOAD_RENDER != 0 {
             let mode = if flags & FT_LOAD_MONOCHROME != 0 { FT_RENDER_MODE_MONO } else { (flags >> 16) & 15 };
             return FT_Render_Glyph(slot, mode as c_int);
@@ -357,6 +358,88 @@ pub unsafe extern "C" fn FT_Load_Char(face: FT_Face, charcode: c_ulong_t, flags:
     };
     let glyph = index(face, charcode);
     FT_Load_Glyph(face, glyph, flags)
+}
+
+/// Our bitmap's box at origin (0, 0), in pixels: left, top (y up), width,
+/// height. Cached per face, size, glyph and mode.
+fn our_box(face: FT_Face, scale: FT_Fixed, data: &Arc<FontData>, glyph: u16, em_px: f32, clear_type: bool) -> Option<(i32, i32, i32, i32)> {
+    type Key = (usize, FT_Fixed, u16, bool);
+    static CACHE: OnceLock<Mutex<HashMap<Key, Option<(i32, i32, i32, i32)>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (face as usize, scale, glyph, clear_type);
+    if let Some(v) = cache.lock().unwrap().get(&key) {
+        return *v;
+    }
+    let mask = dwritecore::render::render_glyph(data, glyph, em_px, clear_type, 0.0, 0.0);
+    let v = (!mask.is_empty()).then_some((mask.left, -mask.top, mask.width, mask.height));
+    let mut c = cache.lock().unwrap();
+    if c.len() > 65536 {
+        c.clear();
+    }
+    c.insert(key, v);
+    v
+}
+
+/// Programs size glyph caches from the ink box FreeType reports after a
+/// load (GTK 4's renderer copies only that rectangle), so grow it to hold
+/// what we will draw, plus a pixel of slack for subpixel placement.
+/// Advances are left alone.
+unsafe fn widen_metrics(slot: FT_GlyphSlot, flags: i32) {
+    let s = &mut *slot;
+    if s.format != FT_GLYPH_FORMAT_OUTLINE || s.face.is_null() || flags & (FT_LOAD_NO_SCALE | FT_LOAD_VERTICAL_LAYOUT) != 0 {
+        return;
+    }
+    let face = s.face;
+    let data = {
+        let faces = faces().lock().unwrap();
+        match faces.get(&(face as usize)) {
+            Some(info) if info.matrix_identity => info.data.clone(),
+            _ => None,
+        }
+    };
+    let Some(data) = data else { return };
+    let size = (*face).size;
+    if size.is_null() {
+        return;
+    }
+    let m = &(*size).metrics;
+    if m.x_scale != m.y_scale || m.y_scale <= 0 {
+        return;
+    }
+    let em_px = (m.y_scale as f64 * (*face).units_per_EM as f64 / 65536.0 / 64.0) as f32;
+    if !(1.0..=512.0).contains(&em_px) {
+        return;
+    }
+    let Ok(glyph) = u16::try_from(s.glyph_index) else { return };
+    let clear_type = (flags >> 16) & 15 == FT_RENDER_MODE_LCD;
+    let cfg = config();
+    if (clear_type && !cfg.lcd) || (!clear_type && !cfg.grayscale) {
+        return;
+    }
+    let Some((left, top, w, h)) = our_box(face, m.y_scale, &data, glyph, em_px, clear_type) else { return };
+    let gm = &mut s.metrics;
+    let x0 = gm.hori_bearing_x.min((left as FT_Pos - 1) * 64);
+    let x1 = (gm.hori_bearing_x + gm.width).max((left + w) as FT_Pos * 64 + 64);
+    let y1 = gm.hori_bearing_y.max((top as FT_Pos + 1) * 64);
+    let y0 = (gm.hori_bearing_y - gm.height).min((top - h) as FT_Pos * 64 - 64);
+    if (x0, x1, y0, y1) != (gm.hori_bearing_x, gm.hori_bearing_x + gm.width, gm.hori_bearing_y - gm.height, gm.hori_bearing_y) {
+        log!(
+            "glyph {} ink box ({}, {}, {}, {}) -> ({}, {}, {}, {}) /64",
+            glyph,
+            gm.hori_bearing_x,
+            gm.hori_bearing_y - gm.height,
+            gm.hori_bearing_x + gm.width,
+            gm.hori_bearing_y,
+            x0,
+            y0,
+            x1,
+            y1
+        );
+    }
+    gm.hori_bearing_x = x0;
+    gm.width = x1 - x0;
+    gm.hori_bearing_y = y1;
+    gm.height = y1 - y0;
 }
 
 fn tracked(face: FT_Face) -> bool {
