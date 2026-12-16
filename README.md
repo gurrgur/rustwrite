@@ -1,19 +1,7 @@
 # rustwrite
 
-A from-scratch Rust implementation of the DirectWrite surface used by
-[wintype](../wintype), producing a drop-in `libdwritecore.so` for Linux.
-
-The first slice covers the path wintype's FreeType interposer uses:
-
-- `DWriteCoreCreateFactory` / `DWriteCreateFactory` through `IDWriteFactory5`
-- font file references, the local and in-memory font file loaders, and streams
-- `IDWriteFontFace` metrics, cmap lookup, design metrics, outlines, and the
-  rendering-mode recommendation
-- `IDWriteRenderingParams` and `IDWriteGlyphRunAnalysis`
-- a scanline coverage rasterizer for grayscale and ClearType alpha textures
-
-Text layout, shaping, system font collections and font fallback are the next
-slices. They are stubbed rather than faked.
+A Rust implementation of DirectWrite for Linux, with a FreeType interposer
+that routes glyph rendering through rustwrite.
 
 ## Build
 
@@ -21,26 +9,29 @@ slices. They are stubbed rather than faked.
 cargo build --release
 ```
 
-The result is `target/release/libdwritecore.so`. It exports the same five
-symbols as wintype's shim:
+Builds `target/release/libdwritecore.so`. To use it with wintype, set
+`DWRITECORE_IMPL_PATH` to the library’s absolute path.
 
-```text
-DWriteCoreCreateFactory
-DWriteCreateFactory
-DWriteCoreSetFeatureStagingCallback
-DWrite10Velocity_SetFeatureStagingCallback
-DWriteCoreShimGetLastLoadError
+## Chromium on Linux
+
+Chromium 159 defaults to Fontations for system fonts, even when linked to
+system FreeType. Select FreeType and preload rustwrite's interposer:
+
+```sh
+cargo build --release -p rustwrite-ft
+interposer/rustwrite-run chromium --enable-features=FontDataServiceLinux:typeface/Freetype
 ```
 
-Point `DWRITECORE_IMPL_PATH` or `LD_LIBRARY_PATH` at it, or install it in place
-of the stock file, to run wintype against it.
+Quit existing Chromium processes first, or pass `--user-data-dir` with a
+separate profile. This changes rendering for system fonts only; downloaded
+web fonts still bypass the interposer.
 
 ## Relationship to the reference implementation
 
 Pixel matching is calibrated against the stock Office Android `libdwritecore`
 build that wintype vendors. That binary is used only as a test oracle; it is
-not linked, loaded or shipped by this crate. The oracle test is opt-in:
+not linked, loaded or shipped by this crate. The oracle tests are opt-in:
 
 ```sh
-RUSTWRITE_ORACLE=/path/to/libdwritecore.so cargo test --test oracle -- --ignored
+RUSTWRITE_ORACLE=/path/to/libdwritecore.so cargo test --test abi -- --ignored
 ```
