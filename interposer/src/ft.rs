@@ -54,11 +54,21 @@ pub struct FT_Generic {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct FT_BBox {
     pub x_min: FT_Pos,
     pub y_min: FT_Pos,
     pub x_max: FT_Pos,
     pub y_max: FT_Pos,
+}
+
+impl FT_BBox {
+    pub fn include(&mut self, other: Self) {
+        self.x_min = self.x_min.min(other.x_min);
+        self.y_min = self.y_min.min(other.y_min);
+        self.x_max = self.x_max.max(other.x_max);
+        self.y_max = self.y_max.max(other.y_max);
+    }
 }
 
 #[repr(C)]

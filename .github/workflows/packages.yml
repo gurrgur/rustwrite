@@ -15,7 +15,7 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Install build dependencies
-        run: pacman -Syu --noconfirm --needed base-devel git rust fontconfig freetype2 ttf-dejavu
+        run: pacman -Syu --noconfirm --needed base-devel git rust fontconfig freetype2 ttf-liberation
       - uses: actions/checkout@v4
       - name: Build Arch package
         run: |
@@ -44,7 +44,7 @@ jobs:
       - name: Install build dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential debhelper pkg-config fontconfig libfontconfig-dev libfreetype-dev fonts-dejavu-core
+          apt-get install -y --no-install-recommends build-essential debhelper pkg-config fontconfig libfontconfig-dev libfreetype-dev fonts-liberation2
       - name: Build Debian package
         run: |
           dpkg-buildpackage -b -us -uc

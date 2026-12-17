@@ -89,6 +89,7 @@ macro_rules! real {
 /// What we know about a face FreeType opened.
 struct FaceInfo {
     data: Option<Arc<FontData>>,
+    boxes: HashMap<(FT_Fixed, u16), Option<FT_BBox>>,
     /// FT_Set_Transform: whether the matrix is the identity, and the delta.
     matrix_identity: bool,
     delta: (c_long, c_long),
@@ -98,6 +99,7 @@ struct FaceInfo {
 #[derive(Default, Clone, Copy)]
 struct SlotInfo {
     load_flags: i32,
+    ink_box: Option<FT_BBox>,
     /// Translation applied by the program since the load, 26.6.
     dx: c_long,
     dy: c_long,
@@ -152,7 +154,12 @@ unsafe fn register(face: FT_Face, data: Option<Arc<FontData>>) {
     if let Some(d) = &data {
         log!("tracking face {:p} ({} bytes, index {})", face, d.bytes.len(), d.index);
     }
-    faces().lock().unwrap().insert(face as usize, FaceInfo { data, matrix_identity: true, delta: (0, 0) });
+    faces().lock().unwrap().insert(face as usize, FaceInfo {
+        data,
+        boxes: HashMap::new(),
+        matrix_identity: true,
+        delta: (0, 0),
+    });
 }
 
 // ---- face lifetime -------------------------------------------------------
@@ -212,8 +219,12 @@ pub unsafe extern "C" fn FT_Done_Face(face: FT_Face) -> FT_Error {
     // A referenced face survives this call, but forgetting it only means
     // its glyphs go back to FreeType; reused addresses get re-registered.
     if !face.is_null() {
-        if let Some(info) = faces().lock().unwrap().get_mut(&(face as usize)) {
-            info.data = None;
+        faces().lock().unwrap().remove(&(face as usize));
+        let mut slot = (*face).glyph;
+        let mut slots = slots().lock().unwrap();
+        while !slot.is_null() {
+            slots.remove(&(std::ptr::addr_of!((*slot).outline) as usize));
+            slot = (*slot).next;
         }
     }
     real(face)
@@ -255,6 +266,27 @@ unsafe fn slot_outline_key(outline: *const FT_Outline) -> usize {
 fn mark_dirty(outline: usize) {
     if let Some(s) = slots().lock().unwrap().get_mut(&outline) {
         s.dirty = true;
+    }
+}
+
+// Skia sizes its glyph image from the outline CBox, not slot.metrics.
+#[no_mangle]
+pub unsafe extern "C" fn FT_Outline_Get_CBox(outline: *const FT_Outline, bbox: *mut FT_BBox) {
+    let Some(real) = real!("FT_Outline_Get_CBox", unsafe extern "C" fn(*const FT_Outline, *mut FT_BBox)) else {
+        return;
+    };
+    real(outline, bbox);
+    if config().disabled || outline.is_null() || bbox.is_null() || (*outline).n_points == 0 {
+        return;
+    }
+    let Some(info) = slots().lock().unwrap().get(&slot_outline_key(outline)).copied() else { return };
+    if let Some(ink) = info.ink_box.filter(|_| !info.dirty) {
+        (*bbox).include(FT_BBox {
+            x_min: ink.x_min + info.dx,
+            y_min: ink.y_min + info.dy,
+            x_max: ink.x_max + info.dx,
+            y_max: ink.y_max + info.dy,
+        });
     }
 }
 
@@ -327,6 +359,11 @@ pub unsafe extern "C" fn FT_Load_Glyph(face: FT_Face, glyph: c_uint, flags: i32)
     if config().disabled || face.is_null() || !tracked(face) {
         return real(face, glyph, flags);
     }
+    // FreeType may query the old outline's address while loading the new glyph.
+    let slot = (*face).glyph;
+    if !slot.is_null() {
+        slots().lock().unwrap().remove(&(std::ptr::addr_of!((*slot).outline) as usize));
+    }
     // Load without rendering so we can render ourselves.
     let err = real(face, glyph, flags & !FT_LOAD_RENDER);
     if err != 0 {
@@ -335,8 +372,8 @@ pub unsafe extern "C" fn FT_Load_Glyph(face: FT_Face, glyph: c_uint, flags: i32)
     let slot = (*face).glyph;
     if !slot.is_null() {
         let key = std::ptr::addr_of!((*slot).outline) as usize;
-        slots().lock().unwrap().insert(key, SlotInfo { load_flags: flags, ..Default::default() });
-        widen_metrics(slot, flags);
+        let ink_box = widen_metrics(slot, flags);
+        slots().lock().unwrap().insert(key, SlotInfo { load_flags: flags, ink_box, ..Default::default() });
         if flags & FT_LOAD_RENDER != 0 {
             let mode = if flags & FT_LOAD_MONOCHROME != 0 { FT_RENDER_MODE_MONO } else { (flags >> 16) & 15 };
             return FT_Render_Glyph(slot, mode as c_int);
@@ -360,68 +397,70 @@ pub unsafe extern "C" fn FT_Load_Char(face: FT_Face, charcode: c_ulong_t, flags:
     FT_Load_Glyph(face, glyph, flags)
 }
 
-/// Our bitmap's box at origin (0, 0), in pixels: left, top (y up), width,
-/// height. Cached per face, size, glyph and mode.
-fn our_box(face: FT_Face, scale: FT_Fixed, data: &Arc<FontData>, glyph: u16, em_px: f32, clear_type: bool) -> Option<(i32, i32, i32, i32)> {
-    type Key = (usize, FT_Fixed, u16, bool);
-    static CACHE: OnceLock<Mutex<HashMap<Key, Option<(i32, i32, i32, i32)>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (face as usize, scale, glyph, clear_type);
-    if let Some(v) = cache.lock().unwrap().get(&key) {
-        return *v;
+/// Bound both replacement modes; the render mode can differ from the load target.
+fn our_box(face: FT_Face, scale: FT_Fixed, data: &FontData, glyph: u16, em_px: f32) -> Option<FT_BBox> {
+    let key = (scale, glyph);
+    if let Some(&cached) = faces().lock().unwrap().get(&(face as usize))?.boxes.get(&key) {
+        return cached;
     }
-    let mask = dwritecore::render::render_glyph(data, glyph, em_px, clear_type, 0.0, 0.0);
-    let v = (!mask.is_empty()).then_some((mask.left, -mask.top, mask.width, mask.height));
-    let mut c = cache.lock().unwrap();
-    if c.len() > 65536 {
-        c.clear();
+    let cfg = config();
+    let mut bounds: Option<FT_BBox> = None;
+    for (clear_type, enabled) in [(false, cfg.grayscale), (true, cfg.lcd)] {
+        if !enabled {
+            continue;
+        }
+        let mask = dwritecore::render::render_glyph(data, glyph, em_px, clear_type, 0.0, 0.0);
+        if mask.is_empty() {
+            continue;
+        }
+        let ink = FT_BBox {
+            x_min: (mask.left as FT_Pos - 1) * 64,
+            x_max: (mask.left + mask.width) as FT_Pos * 64 + 64,
+            y_min: -(mask.top + mask.height) as FT_Pos * 64 - 64,
+            y_max: (1 - mask.top as FT_Pos) * 64,
+        };
+        bounds.get_or_insert(ink).include(ink);
     }
-    c.insert(key, v);
-    v
+    let mut faces = faces().lock().unwrap();
+    let boxes = &mut faces.get_mut(&(face as usize))?.boxes;
+    if boxes.len() >= 4096 {
+        boxes.clear();
+    }
+    boxes.insert(key, bounds);
+    bounds
 }
 
 /// Programs size glyph caches from the ink box FreeType reports after a
 /// load (GTK 4's renderer copies only that rectangle), so grow it to hold
 /// what we will draw, plus a pixel of slack for subpixel placement.
 /// Advances are left alone.
-unsafe fn widen_metrics(slot: FT_GlyphSlot, flags: i32) {
+unsafe fn widen_metrics(slot: FT_GlyphSlot, flags: i32) -> Option<FT_BBox> {
     let s = &mut *slot;
     if s.format != FT_GLYPH_FORMAT_OUTLINE || s.face.is_null() || flags & (FT_LOAD_NO_SCALE | FT_LOAD_VERTICAL_LAYOUT) != 0 {
-        return;
+        return None;
     }
     let face = s.face;
-    let data = {
+    let (data, (dx, dy)) = {
         let faces = faces().lock().unwrap();
-        match faces.get(&(face as usize)) {
-            Some(info) if info.matrix_identity => info.data.clone(),
-            _ => None,
-        }
+        let info = faces.get(&(face as usize)).filter(|info| info.matrix_identity)?;
+        (info.data.clone()?, info.delta)
     };
-    let Some(data) = data else { return };
-    let size = (*face).size;
-    if size.is_null() {
-        return;
-    }
-    let m = &(*size).metrics;
+    let size = (*face).size.as_ref()?;
+    let m = &size.metrics;
     if m.x_scale != m.y_scale || m.y_scale <= 0 {
-        return;
+        return None;
     }
     let em_px = (m.y_scale as f64 * (*face).units_per_EM as f64 / 65536.0 / 64.0) as f32;
     if !(1.0..=512.0).contains(&em_px) {
-        return;
+        return None;
     }
-    let Ok(glyph) = u16::try_from(s.glyph_index) else { return };
-    let clear_type = (flags >> 16) & 15 == FT_RENDER_MODE_LCD;
-    let cfg = config();
-    if (clear_type && !cfg.lcd) || (!clear_type && !cfg.grayscale) {
-        return;
-    }
-    let Some((left, top, w, h)) = our_box(face, m.y_scale, &data, glyph, em_px, clear_type) else { return };
+    let glyph = u16::try_from(s.glyph_index).ok()?;
+    let ink = our_box(face, m.y_scale, &data, glyph, em_px)?;
     let gm = &mut s.metrics;
-    let x0 = gm.hori_bearing_x.min((left as FT_Pos - 1) * 64);
-    let x1 = (gm.hori_bearing_x + gm.width).max((left + w) as FT_Pos * 64 + 64);
-    let y1 = gm.hori_bearing_y.max((top as FT_Pos + 1) * 64);
-    let y0 = (gm.hori_bearing_y - gm.height).min((top - h) as FT_Pos * 64 - 64);
+    let x0 = gm.hori_bearing_x.min(ink.x_min);
+    let x1 = (gm.hori_bearing_x + gm.width).max(ink.x_max);
+    let y1 = gm.hori_bearing_y.max(ink.y_max);
+    let y0 = (gm.hori_bearing_y - gm.height).min(ink.y_min);
     if (x0, x1, y0, y1) != (gm.hori_bearing_x, gm.hori_bearing_x + gm.width, gm.hori_bearing_y - gm.height, gm.hori_bearing_y) {
         log!(
             "glyph {} ink box ({}, {}, {}, {}) -> ({}, {}, {}, {}) /64",
@@ -440,6 +479,12 @@ unsafe fn widen_metrics(slot: FT_GlyphSlot, flags: i32) {
     gm.width = x1 - x0;
     gm.hori_bearing_y = y1;
     gm.height = y1 - y0;
+    Some(FT_BBox {
+        x_min: ink.x_min + dx,
+        x_max: ink.x_max + dx,
+        y_min: ink.y_min + dy,
+        y_max: ink.y_max + dy,
+    })
 }
 
 fn tracked(face: FT_Face) -> bool {
@@ -451,10 +496,22 @@ pub unsafe extern "C" fn FT_Render_Glyph(slot: FT_GlyphSlot, mode: c_int) -> FT_
     let Some(real) = real!("FT_Render_Glyph", unsafe extern "C" fn(FT_GlyphSlot, c_int) -> FT_Error) else {
         return FT_ERR_UNIMPLEMENTED;
     };
-    match prepare(slot, mode) {
+    if config().disabled || slot.is_null() {
+        return real(slot, mode);
+    }
+    let job = prepare(slot, mode);
+    // Only the caller needs the expanded box. FreeType's renderer also queries
+    // the CBox internally and must see the original outline bounds.
+    let key = std::ptr::addr_of!((*slot).outline) as usize;
+    let info = slots().lock().unwrap().remove(&key);
+    let err = match job {
         Some(job) => render(slot, mode, job, real),
         None => real(slot, mode),
+    };
+    if let Some(info) = info.filter(|_| err != 0 && (*slot).format == FT_GLYPH_FORMAT_OUTLINE) {
+        slots().lock().unwrap().insert(key, info);
     }
+    err
 }
 
 /// Everything needed to draw one glyph ourselves.
