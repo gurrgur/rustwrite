@@ -21,7 +21,7 @@ jobs:
         run: |
           work=$(mktemp -d)
           cp packaging/arch/PKGBUILD "$work/"
-          git archive --prefix=rustwrite/ --format=tar.gz HEAD > "$work/rustwrite-src.tar.gz"
+          git -c safe.directory="$GITHUB_WORKSPACE" archive --prefix=rustwrite/ --format=tar.gz HEAD > "$work/rustwrite-src.tar.gz"
           chown -R nobody:nobody "$work"
           (cd "$work" && runuser -u nobody -- env HOME="$work" makepkg --noconfirm)
           mkdir -p dist
