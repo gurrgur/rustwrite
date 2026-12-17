@@ -1,0 +1,61 @@
+name: Packages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install build dependencies
+        run: pacman -Syu --noconfirm --needed base-devel git rust fontconfig freetype2 ttf-dejavu
+      - uses: actions/checkout@v4
+      - name: Build Arch package
+        run: |
+          work=$(mktemp -d)
+          cp packaging/arch/PKGBUILD "$work/"
+          git archive --prefix=rustwrite/ --format=tar.gz HEAD > "$work/rustwrite-src.tar.gz"
+          chown -R nobody:nobody "$work"
+          (cd "$work" && runuser -u nobody -- env HOME="$work" makepkg --noconfirm)
+          mkdir -p dist
+          cp "$work"/rustwrite-[0-9]*.pkg.tar.zst dist/
+      - name: Install and verify glyph rendering
+        run: |
+          pacman -U --noconfirm dist/*.pkg.tar.zst
+          sh packaging/smoke-test.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustwrite-arch-x86_64
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error
+
+  debian:
+    runs-on: ubuntu-latest
+    container: rust:1-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential debhelper pkg-config fontconfig libfontconfig-dev libfreetype-dev fonts-dejavu-core
+      - name: Build Debian package
+        run: |
+          dpkg-buildpackage -b -us -uc
+          mkdir -p dist
+          mv ../rustwrite_*_amd64.deb dist/
+      - name: Install and verify glyph rendering
+        run: |
+          apt-get install -y --no-install-recommends ./dist/*.deb
+          sh packaging/smoke-test.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustwrite-deb-amd64
+          path: dist/*.deb
+          if-no-files-found: error

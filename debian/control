@@ -1,0 +1,15 @@
+Source: rustwrite
+Section: libs
+Priority: optional
+Maintainer: Marcus Gursch <marcus.gursch@gmail.com>
+# The official rust:1-bookworm image supplies Cargo and rustc outside dpkg.
+Build-Depends: debhelper-compat (= 13), pkg-config, libfontconfig-dev
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+
+Package: rustwrite
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: FreeType interposer for rustwrite glyph rendering
+ Renders TrueType glyphs through rustwrite in applications that use FreeType.
+ The rustwrite-run wrapper preloads the interposer for a single command.

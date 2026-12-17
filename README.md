@@ -12,6 +12,14 @@ cargo build --release
 Builds `target/release/libdwritecore.so`. To use it with wintype, set
 `DWRITECORE_IMPL_PATH` to the library’s absolute path.
 
+## Linux packages
+
+[GitHub Actions](https://github.com/gurrgur/rustwrite/actions/workflows/packages.yml)
+builds x86-64 packages for Arch Linux (`.pkg.tar.zst`) and Debian Bookworm
+(`.deb`). Download the artifact from a successful run, then install with
+`pacman -U ./rustwrite-*.pkg.tar.zst` or `apt install ./rustwrite_*.deb`.
+Packages install `rustwrite-run` and its interposer, not the wintype library.
+
 ## Chromium on Linux
 
 Chromium 159 defaults to Fontations for system fonts, even when linked to

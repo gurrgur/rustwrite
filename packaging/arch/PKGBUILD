@@ -1,0 +1,25 @@
+pkgname=rustwrite
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='FreeType interposer that renders TrueType glyphs through rustwrite'
+arch=('x86_64')
+url='https://github.com/gurrgur/rustwrite'
+license=('MIT')
+options=('!debug')
+depends=('fontconfig' 'glibc' 'libgcc')
+makedepends=('rust' 'pkgconf')
+source=('rustwrite-src.tar.gz')
+# CI creates the source tarball from tracked source.
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/rustwrite"
+  cargo build --locked --release --package rustwrite-ft --target-dir target
+}
+
+package() {
+  cd "$srcdir/rustwrite"
+  install -Dm755 target/release/librustwrite.so "$pkgdir/usr/lib/rustwrite/librustwrite.so"
+  install -Dm755 interposer/rustwrite-run "$pkgdir/usr/bin/rustwrite-run"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,0 +1,17 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@ --buildsystem=none
+
+override_dh_auto_build:
+	cargo build --locked --release -p rustwrite-ft --target-dir debian/cargo-target
+
+override_dh_auto_clean:
+	rm -rf debian/cargo-target
+
+override_dh_auto_install:
+	install -Dm755 debian/cargo-target/release/librustwrite.so debian/rustwrite/usr/lib/rustwrite/librustwrite.so
+	install -Dm755 interposer/rustwrite-run debian/rustwrite/usr/bin/rustwrite-run
+
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym
