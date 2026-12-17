@@ -6,7 +6,6 @@ name = "rustwrite"
 version = "0.1.0"
 edition = "2021"
 description = "A from-scratch Rust implementation of the DirectWrite API used by libdwritecore"
-license = "MIT"
 license = "MIT OR Apache-2.0"
 
 [lib]
