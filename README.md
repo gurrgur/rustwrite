@@ -3,6 +3,8 @@
 A Rust implementation of DirectWrite for Linux, with a FreeType interposer
 that routes glyph rendering through rustwrite.
 
+![FreeType, DirectWriteCore, and rustwrite rendering “Soft edges.” in Liberation Sans at six sizes on light and dark backgrounds.](docs/rasterizer-comparison.png)
+
 ## Build
 
 ```sh
@@ -33,13 +35,3 @@ interposer/rustwrite-run chromium --enable-features=FontDataServiceLinux:typefac
 Quit existing Chromium processes first, or pass `--user-data-dir` with a
 separate profile. This changes rendering for system fonts only; downloaded
 web fonts still bypass the interposer.
-
-## Relationship to the reference implementation
-
-Pixel matching is calibrated against the stock Office Android `libdwritecore`
-build that wintype vendors. That binary is used only as a test oracle; it is
-not linked, loaded or shipped by this crate. The oracle tests are opt-in:
-
-```sh
-RUSTWRITE_ORACLE=/path/to/libdwritecore.so cargo test --test abi -- --ignored
-```
